@@ -125,6 +125,50 @@ func TestProbeTimesOutWithAnError(t *testing.T) {
 	})
 }
 
+// hangingLookup never returns for its first name before the ctx of the
+// lookup ends. It returns at once for each later name, and then reports
+// that name to the daemon, as ifbound-dns would.
+type hangingLookup struct {
+	mu     sync.Mutex
+	names  []string
+	report func(name string)
+}
+
+func (l *hangingLookup) Resolve(ctx context.Context, name string) ([]netip.Addr, error) {
+	l.mu.Lock()
+	l.names = append(l.names, name)
+	first := len(l.names) == 1
+	l.mu.Unlock()
+	if first {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	l.report(name)
+	return nil, nil
+}
+
+// A lookup that hangs ends after ProbeTimeout, and the probe sends the
+// next name. The report of that name makes the probe pass in its budget.
+func TestProbeSendsTheNextNameWhenALookupHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &hangingLookup{}
+		d := New(Config{Lookup: l})
+		l.report = d.ProbeSeen
+		ctx, cancel := context.WithTimeout(t.Context(), ProbeBudget)
+		defer cancel()
+		start := time.Now()
+		if err := d.probe(ctx, testProbeDomain(t)); err != nil {
+			t.Fatalf("probe = %v, want nil", err)
+		}
+		if waited, want := time.Since(start), ProbeTimeout+ProbeInterval; waited != want {
+			t.Errorf("probe took %v, want %v: the first lookup and one interval", waited, want)
+		}
+		if n := len(l.names); n != 2 {
+			t.Errorf("probe sent %d names, want 2", n)
+		}
+	})
+}
+
 // A probe whose ctx has no deadline fails at once and sends no name: the
 // caller must bound every probe. The ctx can be canceled, so a probe that
 // does not check the deadline ends at its first name instead of running

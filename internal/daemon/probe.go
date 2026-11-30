@@ -13,8 +13,18 @@ import (
 	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
 )
 
-// ProbeInterval is the time between two probe names of one probe.
-const ProbeInterval = 50 * time.Millisecond
+const (
+	// ProbeInterval is the time between two probe names of one probe.
+	ProbeInterval = 50 * time.Millisecond
+	// ProbeBudget is the time that one probe has to get a report. It is
+	// more than three times the longest apply time of a new resolver
+	// entry measured on macOS (1.55 s).
+	ProbeBudget = 5 * time.Second
+	// ProbeTimeout is the longest wait for the lookup of one probe name.
+	// A lookup that hangs must not use the whole budget of the probe: the
+	// lookup of a later name can go to ifbound-dns.
+	ProbeTimeout = time.Second
+)
 
 // errProbe means that ifbound-dns reported no probe name below the domain
 // in the time budget of the probe: the queries for the domain do not go
@@ -31,8 +41,9 @@ type probeWait struct {
 
 // probe resolves a new probe name below domain every ProbeInterval until
 // ifbound-dns reports one of the names, or ctx ends. A report of an
-// earlier name of the same probe also counts: it can arrive late. It runs
-// on the goroutine of the caller. The caller sets the budget: a ctx
+// earlier name of the same probe also counts: it can arrive late. The
+// lookup of one name ends after ProbeTimeout at the latest. It runs on
+// the goroutine of the caller. The caller sets the budget: a ctx
 // without a deadline is an error at once, so that no probe runs without
 // a bound.
 func (d *Daemon) probe(ctx context.Context, domain policy.Domain) error {
@@ -47,9 +58,7 @@ func (d *Daemon) probe(ctx context.Context, domain policy.Domain) error {
 			return fmt.Errorf("%w: %s: %v", errProbe, domain, err)
 		}
 		d.addProbe(w, name)
-		// Only the report of ifbound-dns counts, so the answer and the
-		// error tell nothing here.
-		_, _ = d.cfg.Lookup.Resolve(ctx, name) //nolint:errcheck // only the ifbound-dns report counts
+		d.resolveProbeName(ctx, name)
 		select {
 		case <-w.seen:
 			return nil
@@ -63,6 +72,15 @@ func (d *Daemon) probe(ctx context.Context, domain policy.Domain) error {
 		case <-time.After(ProbeInterval):
 		}
 	}
+}
+
+// resolveProbeName sends name through the system resolver and waits for
+// the lookup for ProbeTimeout at the most. Only the report of ifbound-dns
+// counts, so the answer and the error tell nothing.
+func (d *Daemon) resolveProbeName(ctx context.Context, name string) {
+	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+	defer cancel()
+	_, _ = d.cfg.Lookup.Resolve(ctx, name) //nolint:errcheck // only the ifbound-dns report counts
 }
 
 // probeName returns a new probe name below domain, in canonical form. The
