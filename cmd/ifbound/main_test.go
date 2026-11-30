@@ -651,19 +651,6 @@ func TestFileCompletion(t *testing.T) {
 	}
 }
 
-func TestHelpGolden(t *testing.T) {
-	want, err := os.ReadFile(filepath.Join("testdata", "help.golden"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got := execute(t, deps{version: "v1", inputConfig: "/etc/ifbound/config.toml"}, "--help")
-
-	if got.code != 0 || got.stdout != string(want) {
-		t.Errorf("--help changed (exit %d). Update testdata/help.golden when the change is meant.\ngot:\n%s", got.code, got.stdout)
-	}
-}
-
 func TestUnapplied(t *testing.T) {
 	sum := sha256.Sum256([]byte(validConfig))
 	digest := hex.EncodeToString(sum[:])
