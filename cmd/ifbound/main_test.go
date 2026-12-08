@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Nagato-Yuzuru/ifbound/internal/configstore"
 	"github.com/Nagato-Yuzuru/ifbound/internal/ipc"
 )
 
@@ -414,7 +415,7 @@ func TestApplyFailureHints(t *testing.T) {
 		srv, err := ipc.ListenAdmin(ipc.AdminConfig{Path: path, Handler: f, UIDs: []uint32{uid()}})
 		serve(t, srv, err)
 		got := execute(t, deps{admin: ipc.NewControlClient(path, uid()+1)}, "apply", file)
-		if got.code != 1 || strings.Contains(got.stderr, "ifbound status") {
+		if got.code != 1 || strings.Contains(got.stderr, "result unknown") {
 			t.Errorf("exit = %d, stderr %q, want 1 and no lost-reply text", got.code, got.stderr)
 		}
 		if n := len(f.appliedFiles()); n != 0 {
@@ -444,29 +445,98 @@ func TestApplyFailureHints(t *testing.T) {
 	})
 }
 
-func TestApplyLostReplyExits6(t *testing.T) {
-	file := writeFile(t, validConfig)
-	const want = "can have applied the file"
+// interrupted runs apply of file against f, and interrupts the client
+// when the request reaches the Apply of f. So the client always sent the
+// whole request and gets no reply.
+func interrupted(t *testing.T, f *fakeDaemon, file string) result {
+	t.Helper()
+	f.block, f.reached = true, make(chan struct{}, 1)
+	c := serveAdmin(t, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		<-f.reached
+		cancel()
+	}()
+	return executeCtx(ctx, t, deps{admin: c}, "apply", file)
+}
 
-	t.Run("connection closed after the request", func(t *testing.T) {
-		got := execute(t, deps{admin: rawServer(t, closeAfterRequest)}, "apply", file)
-		if got.code != 6 || !strings.Contains(got.stderr, want) || !strings.Contains(got.stderr, "ifbound status") {
-			t.Errorf("exit = %d, stderr %q, want 6 and the warning", got.code, got.stderr)
+const unknownResultText = "result unknown"
+
+func digestOfFile(content string) string {
+	return configstore.Digest(sha256.Sum256([]byte(content))).String()
+}
+
+// wantIn checks that the output named name holds each of parts.
+func wantIn(t *testing.T, name, output string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(output, part) {
+			t.Errorf("%s = %q, want %q in it", name, output, part)
 		}
-	})
-	t.Run("interrupt while the daemon works", func(t *testing.T) {
-		f := &fakeDaemon{block: true, reached: make(chan struct{}, 1)}
-		c := serveAdmin(t, f)
-		ctx, cancel := context.WithCancel(t.Context())
-		go func() {
-			<-f.reached
-			cancel()
-		}()
-		got := executeCtx(ctx, t, deps{admin: c}, "apply", file)
-		if got.code != 6 || !strings.Contains(got.stderr, want) {
-			t.Errorf("exit = %d, stderr %q, want 6 and the warning", got.code, got.stderr)
-		}
-	})
+	}
+}
+
+// An Apply without a reply has an unknown result, not a failed one:
+// apply reads the status. A status with the digest of the file shows
+// that ifboundd applied the file, so apply prints the status and exits
+// with the code of the state.
+func TestApplyLostReplyWithTheFileInTheStatus(t *testing.T) {
+	file := writeFile(t, validConfig)
+	digest := digestOfFile(validConfig)
+	tests := []struct {
+		state ipc.State
+		want  int
+	}{
+		{ipc.StateReady, 0},
+		// The convergence for the file can still run.
+		{ipc.StateUnenforced, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state.String(), func(t *testing.T) {
+			f := &fakeDaemon{status: ipc.StatusReport{State: tt.state, Config: digest}}
+			got := interrupted(t, f, file)
+			if got.code != tt.want {
+				t.Errorf("exit = %d, want the code of the state %d (stderr %q)", got.code, tt.want, got.stderr)
+			}
+			wantIn(t, "stderr", got.stderr, unknownResultText, "ifboundd applied it", digest)
+			if strings.Contains(got.stderr, "failed") {
+				t.Errorf("stderr %q tells a failure", got.stderr)
+			}
+			wantIn(t, "stdout", got.stdout, "state: "+tt.state.String(), "config: "+digest)
+		})
+	}
+}
+
+// Without the digest of the file in the status, the result stays
+// unknown: apply prints no status and exits 6.
+func TestApplyLostReplyWithoutTheFileInTheStatus(t *testing.T) {
+	file := writeFile(t, validConfig)
+	other := strings.Repeat("0", len(digestOfFile(validConfig)))
+	tests := []struct {
+		name string
+		run  func(t *testing.T) result
+		want string
+	}{
+		{"another file", func(t *testing.T) result {
+			return interrupted(t, &fakeDaemon{status: ipc.StatusReport{State: ipc.StateReady, Config: other}}, file)
+		}, "does not show this file"},
+		{"no file", func(t *testing.T) result { return interrupted(t, ready(), file) }, "does not show this file"},
+		// This server closes each connection after the request, also the
+		// one of the status read.
+		{"the status read fails", func(t *testing.T) result {
+			return execute(t, deps{admin: rawServer(t, closeAfterRequest)}, "apply", file)
+		}, "the status read failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.run(t)
+			if got.code != 6 || got.stdout != "" {
+				t.Errorf("exit = %d, stdout %q, want 6 and no status", got.code, got.stdout)
+			}
+			wantIn(t, "stderr", got.stderr, unknownResultText, tt.want, "ifbound apply")
+		})
+	}
 }
 
 func TestPrintStatus(t *testing.T) {
