@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/Nagato-Yuzuru/ifbound/internal/configstore"
 	"github.com/Nagato-Yuzuru/ifbound/internal/ipc"
 	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
 )
@@ -18,7 +22,10 @@ func newApplyCmd(d deps) *cobra.Command {
 			"which stores it and reconfigures. The default file is " + d.inputConfig + ". " +
 			"Apply needs root.\n\n" +
 			"Exit codes: 0 ready, 1 error, 2 usage, 3 degraded, 4 unenforced, 5 starting, " +
-			"6 reply lost (the daemon can have applied the file).",
+			"6 result unknown (no reply came, and the status does not show the file).\n\n" +
+			"When no reply comes, apply reads the status. A status with the digest of the file " +
+			"shows that ifboundd applied the file: apply then prints the status and exits with " +
+			"the code of the state.",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeToml,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -40,6 +47,9 @@ func newApplyCmd(d deps) *cobra.Command {
 				return configError(path, data, err)
 			}
 			rep, err := d.admin.Apply(cmd.Context(), data)
+			if errors.Is(err, ipc.ErrNoReply) {
+				rep, err = unknownResult(cmd.Context(), d, data, err)
+			}
 			if err != nil {
 				return applyError(err)
 			}
@@ -75,13 +85,49 @@ func completeToml(_ *cobra.Command, args []string, _ string) ([]string, cobra.Sh
 	return []string{"toml"}, cobra.ShellCompDirectiveFilterFileExt
 }
 
+// statusWait bounds the status read after an Apply without a reply.
+// ifboundd answers a status request from data at hand, so a longer wait
+// means that it does not answer at all.
+const statusWait = 2 * time.Second
+
+// unknownResult finds the result of an Apply that got no reply: lost is
+// its error. ifboundd finishes each Apply that it started, also when the
+// client no longer waits, and its status shows the digest of the applied
+// file from the moment that the stored file changes. So a status with
+// the digest of data proves that ifboundd applied data: unknownResult
+// then tells this on stderr and returns the status. Else it returns an
+// error with the code exitLost: ifboundd refused the file, did not get
+// the request, or still stores the file. A second apply of the same
+// file is safe in each case.
+//
+// The status read does not end with ctx: an interrupt or a deadline can
+// be the cause of the lost reply.
+func unknownResult(ctx context.Context, d deps, data []byte, lost error) (ipc.StatusReport, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusWait)
+	defer cancel()
+	want := configstore.Digest(sha256.Sum256(data)).String()
+	rep, err := d.admin.Status(ctx)
+	switch {
+	case err != nil:
+		return ipc.StatusReport{}, &codeError{code: exitLost, err: fmt.Errorf(
+			"apply: result unknown: %w; the status read failed: %w; run \"ifbound apply\" again", lost, err)}
+	case rep.Config != want:
+		return ipc.StatusReport{}, &codeError{code: exitLost, err: fmt.Errorf(
+			"apply: result unknown: %w; the status does not show this file (digest %s); run \"ifbound apply\" again", lost, want)}
+	}
+	//nolint:errcheck // nothing to do when stderr fails
+	_, _ = fmt.Fprintf(d.stderr, "ifbound: apply: result unknown: %v; the status shows this file (digest %s): ifboundd applied it\n", lost, want)
+	return rep, nil
+}
+
 // applyError adds the next step for the errors that the operator can fix.
-// A request that was sent without a reply gets its own exit code.
+// An error with an exit code keeps it.
 func applyError(err error) error {
+	if _, ok := errors.AsType[*codeError](err); ok {
+		return err
+	}
 	err = fmt.Errorf("apply: %w", err)
 	switch {
-	case errors.Is(err, ipc.ErrNoReply):
-		return &codeError{code: exitLost, err: fmt.Errorf("%w: the daemon can have applied the file; run \"ifbound status\" to see it", err)}
 	case errors.Is(err, ipc.ErrDenied):
 		return fmt.Errorf("%w (run as root)", err)
 	case errors.Is(err, ipc.ErrUnavailable):

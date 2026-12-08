@@ -12,16 +12,16 @@ import (
 	"github.com/Nagato-Yuzuru/ifbound/internal/ipc"
 )
 
-// TestApplyErrorClassification checks the exit code of each error that
-// ControlClient.Apply returns. The CLI matches the error types only.
+// TestApplyErrorClassification checks the exit code of each error of
+// ControlClient.Apply that is not a lost reply. The CLI matches the error
+// types only. A lost reply (ipc.ErrNoReply) goes to unknownResult first:
+// see TestApplyLostReplyWithTheFileInTheStatus.
 func TestApplyErrorClassification(t *testing.T) {
 	// The peer-credential failures happen before the send. The kernel
 	// gives them only in a race, so the test builds the errors in the
 	// format of internal/ipc.
 	peerCred := fmt.Errorf("%w: %v", ipc.ErrUnavailable, fmt.Errorf("LOCAL_PEERCRED: %w", syscall.ENOTCONN))
 	peerConn := fmt.Errorf("%w: %v", ipc.ErrUnavailable, fmt.Errorf("reading peer credentials: %w", syscall.EBADF))
-	noReply := fmt.Errorf("%w: %w", ipc.ErrNoReply, fmt.Errorf("%w: EOF", ipc.ErrUnavailable))
-	timedOut := fmt.Errorf("requesting apply: %w: %w", context.DeadlineExceeded, ipc.ErrNoReply)
 	tests := []struct {
 		name string
 		err  error
@@ -31,8 +31,7 @@ func TestApplyErrorClassification(t *testing.T) {
 		{"peer connection fails", peerConn, 1},
 		{"context ended before the send", context.Canceled, 1},
 		{"refused", fmt.Errorf("%w: bad policy", ipc.ErrRejected), 1},
-		{"no reply", noReply, 6},
-		{"context ended after the send", timedOut, 6},
+		{"unknown result", &codeError{code: exitLost, err: ipc.ErrNoReply}, 6},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -43,17 +42,21 @@ func TestApplyErrorClassification(t *testing.T) {
 	}
 }
 
+// The deadline of the client ends while the daemon works, and the status
+// does not show the file: the result is unknown.
 func TestApplyTimeoutWhileTheDaemonWorksExits6(t *testing.T) {
 	f := &fakeDaemon{block: true, reached: make(chan struct{}, 1), release: make(chan struct{})}
 	c := serveAdmin(t, f)
 	t.Cleanup(func() { close(f.release) })
+	// A real-time wait: the test checks the deadline path of the client,
+	// and no event of the client or the server marks that deadline.
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 
 	got := executeCtx(ctx, t, deps{admin: c}, "apply", writeFile(t, validConfig))
 
-	if got.code != 6 || !strings.Contains(got.stderr, "ifbound status") {
-		t.Errorf("exit = %d, stderr %q, want 6 and the status hint", got.code, got.stderr)
+	if got.code != 6 || !strings.Contains(got.stderr, "result unknown") || !strings.Contains(got.stderr, "ifbound apply") {
+		t.Errorf("exit = %d, stderr %q, want 6, \"result unknown\", and the hint to apply again", got.code, got.stderr)
 	}
 }
 
@@ -72,7 +75,7 @@ func TestApplyStaleSocketExits1(t *testing.T) {
 
 	got := execute(t, deps{admin: ipc.NewControlClient(path, uid())}, "apply", writeFile(t, validConfig))
 
-	if got.code != 1 || strings.Contains(got.stderr, "ifbound status") {
+	if got.code != 1 || strings.Contains(got.stderr, "result unknown") {
 		t.Errorf("exit = %d, stderr %q, want 1 and no lost-reply text", got.code, got.stderr)
 	}
 }

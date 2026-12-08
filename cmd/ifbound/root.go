@@ -18,8 +18,9 @@ const (
 	exitDegraded = 3
 	exitUnenf    = 4
 	exitStarting = 5
-	// exitLost means that the reply to an Apply was lost after the
-	// request went out. The daemon can have applied the file.
+	// exitLost means that the result of an Apply is unknown: no reply
+	// came after the request went out, and the status does not show the
+	// digest of the file.
 	exitLost = 6
 )
 
