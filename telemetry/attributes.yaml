@@ -312,10 +312,6 @@ attribute_groups:
                 name: ErrorTypeAddressBook
                 brief: >-
                   A write of the address book failed. A DNS report with a new address gets no ack until a write succeeds. Check the disk and the free space.
-              - value: canceled
-                name: ErrorTypeCanceled
-                brief: >-
-                  The caller ended before the work started. Nothing changed. No action is needed.
               - value: config_file
                 name: ErrorTypeConfigFile
                 brief: >-
@@ -372,6 +368,10 @@ attribute_groups:
                 name: ErrorTypeSocket
                 brief: >-
                   A socket operation failed: accept, peer credentials, read, write, or the removal of the socket file.
+              - value: stopped
+                name: ErrorTypeStopped
+                brief: >-
+                  The daemon stopped after it stored the new configuration and before the convergence for it ended. The stored file holds the configuration, and the next start loads it. No action is needed.
       - ref: exception.message
         brief: The text of the error chain.
       - ref: file.path

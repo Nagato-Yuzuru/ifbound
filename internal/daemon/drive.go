@@ -44,6 +44,8 @@ func (sh *shell) step(ctx context.Context, ev core.Event) {
 			sh.runSync(ctx, e)
 		case core.LoadConfig:
 			sh.runSync(ctx, e)
+		case core.StoreConfig:
+			sh.runSync(ctx, e)
 		case core.ReadHosts:
 			sh.runSync(ctx, e)
 		case core.ReadKernelHosts:
@@ -71,6 +73,8 @@ func (sh *shell) step(ctx context.Context, ev core.Event) {
 		case core.PassEnded:
 			sh.emit(ctx, e)
 		case core.BookDamaged:
+			sh.emit(ctx, e)
+		case core.ApplyDone:
 			sh.emit(ctx, e)
 		case core.ProbeFailing:
 			sh.emit(ctx, e)
@@ -103,6 +107,8 @@ func (sh *shell) runSync(ctx context.Context, e core.SyncEffect) {
 		return
 	case core.LoadConfig:
 		res = sh.loadConfig()
+	case core.StoreConfig:
+		res = sh.storeConfig(e)
 	case core.ReadHosts:
 		res = sh.readHosts(ctx, e)
 	case core.ReadKernelHosts:
@@ -137,9 +143,12 @@ func (sh *shell) runAsync(ctx context.Context, e core.AsyncEffect) {
 	}
 }
 
-// emit writes the log event of e.
+// emit tells the outside of e: it writes the log event of e, and for an
+// ApplyDone it also replies to the client.
 func (sh *shell) emit(ctx context.Context, e core.OutEffect) {
 	switch e := e.(type) {
+	case core.ApplyDone:
+		sh.endApply(ctx, e)
 	case core.PhaseChanged:
 		level := slog.LevelWarn
 		if e.Phase.Lifecycle == StateReady {

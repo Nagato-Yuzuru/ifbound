@@ -56,6 +56,9 @@ type State struct {
 	watch   watch
 
 	pass pass
+	// applies are the Applies that wait for a convergence, in the order
+	// of their stores. Each one has its ApplyDone ready.
+	applies []ApplyDone
 	// phase is the phase of the last PhaseChanged, or nil before the
 	// first one.
 	phase *Phase
@@ -167,6 +170,10 @@ func Step(s State, ev Event) (State, []Effect) {
 		s, out = s.wantBook(out)
 	case ConfigRead:
 		s, out, trigger = s.applyConfig(ev, out)
+	case ApplyAsked:
+		out = append(out, StoreConfig{ID: ev.ID})
+	case ConfigStored:
+		s, out, trigger, tail = s.applyStored(ev, out)
 	case Converged:
 		s, out, tail = s.applyConverged(ev, out)
 	case ReportFailed:

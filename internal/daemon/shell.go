@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -25,10 +24,10 @@ var errNoConfig = errors.New("daemon: no configuration")
 type storeFunc func(path string, data []byte, gid int) (policy.Config, configstore.Digest, error)
 
 // shell is what the Run goroutine needs to run the effects of core.Step:
-// the handles of the platform, the open book, and the channels of the
-// work that runs outside the loop. Only the Run goroutine touches it. It
-// decides nothing: each decision, and each fact that a decision reads,
-// is in core.
+// the handles of the platform, the open book, the channels of the work
+// that runs outside the loop, and the Apply requests that wait for their
+// reply. Only the Run goroutine touches it. It decides nothing: each
+// decision, and each fact that a decision reads, is in core.
 type shell struct {
 	rec reconcile.Reconciler
 	// addrStore is the path of the address book, and snapshot the path
@@ -39,12 +38,10 @@ type shell struct {
 	// book is the open address book. It is not nil exactly while core
 	// is core.BookAdopting or core.BookLoaded, before core.CloseBook.
 	// facts are the latest facts that it sent.
-	book     addrBook
-	facts    addrstore.BookFacts
-	store    string // the path of the stored configuration
-	storeGID int
-	storeFn  storeFunc
-	log      *slog.Logger
+	book  addrBook
+	facts addrstore.BookFacts
+	store string // the path of the stored configuration
+	log   *slog.Logger
 	// pub receives the status that Daemon.Status returns, and view the
 	// view that Daemon.Observe reads.
 	pub  *atomic.Pointer[Status]
@@ -79,9 +76,14 @@ type shell struct {
 	probing sync.WaitGroup
 	// warm runs the lookups of the core.WarmUp effects.
 	warm *warmUp
+
+	// asked holds each Apply from its core.ApplyAsked to its
+	// core.ApplyDone. nextApply is the ID of the last one.
+	asked     map[core.ApplyID]applyRequest
+	nextApply core.ApplyID
 }
 
-func newShell(c Config, store storeFunc, openBook openBookFunc, prove func(context.Context, policy.Domain) error, pub *atomic.Pointer[Status], view *atomic.Pointer[reportView]) *shell {
+func newShell(c Config, openBook openBookFunc, prove func(context.Context, policy.Domain) error, pub *atomic.Pointer[Status], view *atomic.Pointer[reportView]) *shell {
 	s := core.New(time.Now(), c.Accounts != nil)
 	return &shell{
 		rec:       c.Platform,
@@ -89,8 +91,6 @@ func newShell(c Config, store storeFunc, openBook openBookFunc, prove func(conte
 		snapshot:  c.Snapshot,
 		openBook:  openBook,
 		store:     c.ConfigPath,
-		storeGID:  c.ConfigGID,
-		storeFn:   store,
 		log:       c.Logger,
 		pub:       pub,
 		view:      view,
@@ -103,6 +103,7 @@ func newShell(c Config, store storeFunc, openBook openBookFunc, prove func(conte
 		prove:          prove,
 		probeResults:   make(chan core.ProbeDone, core.ProbeConcurrency),
 		warm:           newWarmUp(c.Lookup, c.Logger),
+		asked:          make(map[core.ApplyID]applyRequest),
 	}
 }
 
@@ -174,63 +175,69 @@ func (sh *shell) converge(ctx context.Context) core.Converged {
 	return core.Converged{At: time.Now(), Report: rep, Err: err, Epoch: epoch}
 }
 
-// apply stores data, gives the configuration to core, and runs the pass
-// that core asks for. It does not start the store after caller
-// ends. configstore.Store has no step between its temporary file and
-// its rename for the check, so the check runs just before the store. A
-// refused or failed store changes nothing and returns a zero Status. A
-// store whose directory sync failed is in place, so it applies, and its
-// error wraps configstore.ErrNotDurable. Each call writes one apply
-// event.
-func (sh *shell) apply(ctx, caller context.Context, data []byte) (Status, error) {
-	before, hadConfig := sh.active()
-	previous := before.Digest
-	if err := caller.Err(); err != nil {
-		err = fmt.Errorf("apply not started: %w", err)
-		sh.logApply(ctx, previous, hadConfig, logattr.ErrorTypeCanceled, err)
-		return Status{}, err
-	}
-	cfg, digest, err := sh.storeFn(sh.store, data, sh.storeGID)
-	if err != nil && !errors.Is(err, configstore.ErrNotDurable) {
-		sh.logApply(ctx, previous, hadConfig, storeErrType(err), err)
-		return Status{}, err
-	}
-	sh.drive(ctx, core.ConfigRead{At: time.Now(), Config: cfg, Digest: digest})
-	if sh.passDue {
-		sh.pass(ctx)
-	}
-	sh.logApply(ctx, previous, hadConfig, logattr.ErrorTypeConfigNotDurable, err)
-	return statusOf(sh.core), err
+// applyRequest is one Apply on its way through the loop.
+type applyRequest struct {
+	// store checks and stores the configuration of the Apply, as
+	// configstore.Store does.
+	store func() (policy.Config, configstore.Digest, error)
+	// reply has room for the one result, so the loop never waits for
+	// the client.
+	reply chan applyResult
 }
 
-// storeErrType returns the error.type of an error of configstore.Store
-// that changed nothing.
-func storeErrType(err error) string {
-	if _, ok := errors.AsType[*policy.FieldError](err); ok {
-		return logattr.ErrorTypeConfigInvalid
-	}
-	return logattr.ErrorTypeConfigFile
+// applyResult is the reply to an Apply. st is the status after the
+// Apply when its configuration became the active one, and err the error
+// of core.ApplyDone. pass is the error of the last convergence.
+type applyResult struct {
+	st   Status
+	err  error
+	pass error
 }
 
-// logApply writes the event of one Apply. The digest is the one of the
-// configuration that runs after the Apply: after a refused store, it is
-// the one that still runs. previous is the digest of the configuration
-// that ran before, when hadConfig. errType is the error.type of a non-nil
-// err. A caller that left before the start is info: nothing is degraded.
-func (sh *shell) logApply(ctx context.Context, previous configstore.Digest, hadConfig bool, errType string, err error) {
+// ask gives the Apply of req to core. The drain stores the
+// configuration, and the pass that Run starts after it converges and
+// replies: the client of req does not decide any of them.
+func (sh *shell) ask(ctx context.Context, req applyRequest) {
+	sh.nextApply++
+	sh.asked[sh.nextApply] = req
+	sh.drive(ctx, core.ApplyAsked{At: time.Now(), ID: sh.nextApply})
+}
+
+// storeConfig runs the store of the Apply e.ID.
+func (sh *shell) storeConfig(e core.StoreConfig) core.ConfigStored {
+	cfg, digest, err := sh.asked[e.ID].store()
+	return core.ConfigStored{At: time.Now(), ID: e.ID, Config: cfg, Digest: digest, Err: err}
+}
+
+// endApply writes the event of the Apply e.ID and replies to its
+// client. The digest of the event is the one of the configuration that
+// runs after the Apply: after a refused store, it is the one that still
+// runs. It publishes the status before the reply, so a Status call
+// after Apply returned sees the Apply.
+func (sh *shell) endApply(ctx context.Context, e core.ApplyDone) {
 	attrs := []slog.Attr{slog.String(logattr.EnforcementState, core.PhaseOf(sh.core).Lifecycle.String())}
 	if a, ok := sh.active(); ok {
 		attrs = append(attrs, slog.String(logattr.ConfigDigest, a.Digest.String()))
 	}
-	if hadConfig {
-		attrs = append(attrs, slog.String(logattr.ConfigPreviousDigest, previous.String()))
+	if e.HadConfig {
+		attrs = append(attrs, slog.String(logattr.ConfigPreviousDigest, e.Previous.String()))
 	}
 	level := slog.LevelInfo
-	if err != nil {
-		if errType != logattr.ErrorTypeCanceled {
+	if e.Err != nil {
+		// A daemon that stops degrades nothing.
+		if e.ErrType != logattr.ErrorTypeStopped {
 			level = slog.LevelWarn
 		}
-		attrs = append(attrs, slog.String(logattr.ErrorType, errType), slog.String(logattr.ExceptionMessage, err.Error()))
+		attrs = append(attrs, slog.String(logattr.ErrorType, e.ErrType), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	}
 	sh.log.LogAttrs(ctx, level, "apply", attrs...)
+
+	req := sh.asked[e.ID]
+	delete(sh.asked, e.ID)
+	res := applyResult{err: e.Err, pass: core.PassErr(sh.core)}
+	if e.Applied {
+		sh.publish()
+		res.st = statusOf(sh.core)
+	}
+	req.reply <- res
 }

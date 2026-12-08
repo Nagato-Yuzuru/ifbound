@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nagato-Yuzuru/ifbound/internal/addrstore"
+	"github.com/Nagato-Yuzuru/ifbound/internal/configstore"
 	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
 	"github.com/Nagato-Yuzuru/ifbound/internal/reconcile"
 )
@@ -35,6 +36,9 @@ import (
 //   - no Converge comes while a Converge waits for its pass;
 //   - the PassStarted drain gives no PhaseChanged and no Converge, and
 //     the Converged drain gives one PassEnded;
+//   - a store that changed nothing ends its Apply in the drain, and
+//     each other Apply ends in the Converged drain of the next pass, in
+//     the order of the stores;
 //   - a convergence that installed a ruleset with the loaded book and no
 //     voiding Problem opens the gate in the drain;
 //   - the shell holds a book exactly when the state is BookAdopting or
@@ -78,6 +82,10 @@ type enfModel struct {
 	mismatch bool
 	// pending is true when a Converge waits for a pass.
 	pending bool
+	// applyID is the ID of the last Apply, and applying holds the
+	// Applies that wait for a convergence, in the order of their stores.
+	applyID  ApplyID
+	applying []ApplyID
 	// flight is the account read in flight, if any.
 	flight *ReadAccounts
 	// probes holds the probes in flight.
@@ -158,14 +166,52 @@ func (m *enfModel) configRead() error {
 	if m.rng.IntN(2) == 0 {
 		users = []string{"alice"}
 	}
+	if m.rng.IntN(2) == 0 {
+		return m.apply(scoped(users, nil))
+	}
+	return m.newConfig(ConfigRead{At: m.now, Config: scoped(users, nil)})
+}
+
+// newConfig gives an event that makes a configuration the active one,
+// and checks that the drain asks for a pass.
+func (m *enfModel) newConfig(ev Event) error {
 	m.configured = true
 	m.gen++
 	waited := m.pending
-	if err := m.outside(ConfigRead{At: m.now, Config: scoped(users, nil)}); err != nil {
+	if err := m.outside(ev); err != nil {
 		return err
 	}
 	if !waited && countOf[Converge](m.drain) == 0 {
 		return fmt.Errorf("a good configuration read with the book %T gave no Converge: %v", m.book(), m.drain)
+	}
+	return nil
+}
+
+// apply gives the result of the store of a new Apply. A store that
+// changed nothing must end the Apply in the drain. Else the Apply waits
+// for the Converged drain of the next pass.
+func (m *enfModel) apply(cfg policy.Config) error {
+	m.applyID++
+	ev := ConfigStored{At: m.now, ID: m.applyID, Config: cfg}
+	switch m.rng.IntN(4) {
+	case 0:
+		ev.Err = errModel
+		if err := m.outside(ev); err != nil {
+			return err
+		}
+		if n := countOf[ApplyDone](m.drain); n != 1 {
+			return fmt.Errorf("a refused store gave %d ApplyDone in its drain, want 1: %v", n, m.drain)
+		}
+		return nil
+	case 1:
+		ev.Err = fmt.Errorf("%w: model", configstore.ErrNotDurable)
+	}
+	m.applying = append(m.applying, m.applyID)
+	if err := m.newConfig(ev); err != nil {
+		return err
+	}
+	if n := countOf[ApplyDone](m.drain); n != 0 {
+		return fmt.Errorf("a good store gave %d ApplyDone before its convergence: %v", n, m.drain)
 	}
 	return nil
 }
@@ -198,6 +244,16 @@ func (m *enfModel) pass() error {
 	if n := countOf[PassEnded](m.drain); n != 1 {
 		return fmt.Errorf("the Converged drain gave %d PassEnded, want 1: %v", n, m.drain)
 	}
+	var done []ApplyID
+	for _, e := range m.drain {
+		if d, ok := e.(ApplyDone); ok {
+			done = append(done, d.ID)
+		}
+	}
+	if !slices.Equal(done, m.applying) {
+		return fmt.Errorf("the Converged drain ended the Applies %v, want %v", done, m.applying)
+	}
+	m.applying = nil
 	if rep.Installed != "" && !voids && m.loaded() {
 		if g, ok := GateOf(m.s).State.(Open); !ok || g.Installed != rep.Installed {
 			return fmt.Errorf("a convergence that installed %q with the loaded book gave the gate %#v", rep.Installed, GateOf(m.s).State)
@@ -343,7 +399,8 @@ func (m *enfModel) answer(e Effect) (Event, error) {
 		m.probes = append(m.probes, e)
 	case AccountsOverdue, AccountLookupsFailed, HostsReadFailed, KernelHostsFailed, ReportPathFailed,
 		RepairPlanned, WatchFailing, ProbeFailing, WarmUp,
-		LoadConfig, CloseBook, PhaseChanged, StatesEnded, PassEnded, BookDamaged:
+		LoadConfig, CloseBook, PhaseChanged, StatesEnded, PassEnded, BookDamaged,
+		StoreConfig, ApplyDone:
 	}
 	return nil, nil
 }

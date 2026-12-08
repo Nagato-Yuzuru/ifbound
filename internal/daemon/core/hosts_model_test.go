@@ -207,7 +207,8 @@ func (m *hostModel) step(ev Event) ([]Effect, error) {
 		case Converge, ReadAccounts, AccountsOverdue, AccountLookupsFailed, HostsReadFailed, KernelHostsFailed,
 			OpenBook, AdoptBook, ExpireBook, PruneBook, ReportPathFailed, RepairPlanned, WatchFailing,
 			StartProbe, ProbeFailing, WarmUp,
-			LoadConfig, CloseBook, PhaseChanged, StatesEnded, PassEnded, BookDamaged:
+			LoadConfig, CloseBook, PhaseChanged, StatesEnded, PassEnded, BookDamaged,
+			StoreConfig, ApplyDone:
 		}
 	}
 	return effects, nil

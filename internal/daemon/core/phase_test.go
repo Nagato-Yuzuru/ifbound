@@ -48,9 +48,9 @@ func (sh shell) answer(s State, e SyncEffect) Event {
 		return BookExpired{At: now, Facts: oneAddr}
 	case PruneBook:
 		return BookChanged{At: now, Facts: oneAddr}
-	case Converge, LoadConfig, CloseBook:
-		// The tests give the events of a pass, of the start, and of the
-		// stop themselves.
+	case Converge, LoadConfig, CloseBook, StoreConfig:
+		// The tests give the events of a pass, of the start, of the
+		// stop, and of an Apply themselves.
 		return nil
 	default:
 		return nil

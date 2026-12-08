@@ -108,7 +108,6 @@ These attributes come from
 | Value | Description |
 | --- | --- |
 | `address_book` | A write of the address book failed. A DNS report with a new address gets no ack until a write succeeds. Check the disk and the free space. |
-| `canceled` | The caller ended before the work started. Nothing changed. No action is needed. |
 | `config_file` | The stored configuration file cannot be read or written. Check the file, its directory, their owners and modes, and the free space. |
 | `config_invalid` | The configuration does not pass its checks. Nothing changed. Correct the configuration and apply it again. |
 | `config_not_durable` | The new stored configuration file is in place, but the sync of its directory failed, so a crash can bring back the old file. Check the disk, then apply again. |
@@ -123,3 +122,4 @@ These attributes come from
 | `probe` | No probe proved that the queries for a name go to ifbound-dns. Check that ifbound-dns runs and that the system resolver sends the name to it. |
 | `snapshot` | The address book snapshot did not load, or the adoption of the kernel entries into it failed. The self-heal timer tries again. |
 | `socket` | A socket operation failed: accept, peer credentials, read, write, or the removal of the socket file. |
+| `stopped` | The daemon stopped after it stored the new configuration and before the convergence for it ended. The stored file holds the configuration, and the next start loads it. No action is needed. |

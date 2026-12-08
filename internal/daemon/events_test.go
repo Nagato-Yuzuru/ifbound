@@ -285,41 +285,29 @@ func TestApplyEventErrorTypes(t *testing.T) {
 	tests := []struct {
 		name    string
 		store   func(string, []byte, int) (policy.Config, configstore.Digest, error)
-		left    bool // the caller leaves before the store
 		level   slog.Level
 		errType string
 	}{
-		{"store failed", failStore, false, slog.LevelWarn, logattr.ErrorTypeConfigFile},
-		{"not durable", notDurable, false, slog.LevelWarn, logattr.ErrorTypeConfigNotDurable},
-		// The caller left: nothing is degraded.
-		{"caller left", nil, true, slog.LevelInfo, logattr.ErrorTypeCanceled},
+		{"store failed", failStore, slog.LevelWarn, logattr.ErrorTypeConfigFile},
+		{"not durable", notDurable, slog.LevelWarn, logattr.ErrorTypeConfigNotDurable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				wantApplyEvent(t, tt.store, tt.left, tt.level, tt.errType)
+				wantApplyEvent(t, tt.store, tt.level, tt.errType)
 			})
 		})
 	}
 }
 
 // wantApplyEvent runs one failing Apply of configV2 on a daemon with
-// store, when it is not nil, and checks its one apply event. When left,
-// the caller leaves before the store.
-func wantApplyEvent(t *testing.T, store func(string, []byte, int) (policy.Config, configstore.Digest, error), left bool, level slog.Level, errType string) {
+// store, and checks its one apply event.
+func wantApplyEvent(t *testing.T, store func(string, []byte, int) (policy.Config, configstore.Digest, error), level slog.Level, errType string) {
 	t.Helper()
-	h := launchHook(t, newSpec(t, configV1), func(d *daemon.Daemon) {
-		if store != nil {
-			d.SetStore(store)
-		}
-	})
+	h := launchWithStore(t, newSpec(t, configV1), store)
 	defer h.stop()
 	h.wantState(daemon.StateReady)
-	ctx := t.Context()
-	if left {
-		ctx = newEndsAtCheck()
-	}
-	if _, err := h.d.Apply(ctx, []byte(configV2)); err == nil {
+	if _, err := h.d.Apply(t.Context(), []byte(configV2)); err == nil {
 		t.Fatal("Apply: nil error")
 	}
 	evs := h.logs.events("apply")
