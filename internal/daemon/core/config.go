@@ -8,7 +8,6 @@ import (
 	"github.com/Nagato-Yuzuru/ifbound/internal/logattr"
 	"github.com/Nagato-Yuzuru/ifbound/internal/matcher"
 	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
-	"github.com/Nagato-Yuzuru/ifbound/internal/reconcile"
 )
 
 // Config is the configuration state: exactly one of Unconfigured and
@@ -81,7 +80,8 @@ func (s State) Retain() time.Duration { return s.retain }
 // accounts that its scopes name. A configured daemon keeps its book: the
 // book keeps the entries of removed policies until a convergence
 // installs the new ruleset. A failed read changes only a daemon without
-// a configuration. It returns the trigger of the convergence, or "".
+// a configuration. A good read starts a new probe epoch. It returns the
+// trigger of the convergence, or "".
 func (s State) applyConfig(ev ConfigRead, out []Effect) (State, []Effect, string) {
 	before := s.Config()
 	if ev.Err != nil {
@@ -117,10 +117,7 @@ func (s State) applyConfig(ev ConfigRead, out []Effect) (State, []Effect, string
 		},
 		Book: book,
 	}
-	s.selfTest = selfTestNone
-	if len(WarmUpNames(ev.Config)) > 0 {
-		s.selfTest = selfTestNotRun
-	}
+	s = s.retarget().newProbeEpoch()
 	s, out = s.readAccounts(out)
 	return s, out, trigger
 }
@@ -165,72 +162,4 @@ func scopeNames(policies []policy.Policy) (users, groups []string) {
 	slices.Sort(users)
 	slices.Sort(groups)
 	return slices.Compact(users), slices.Compact(groups)
-}
-
-// selfTest is the state of the self-test of ifbound-dns for one
-// configuration.
-type selfTest uint8
-
-const (
-	// selfTestNone: the configuration lists no name, so no query goes
-	// to ifbound-dns, and there is nothing to test.
-	selfTestNone selfTest = iota
-	// selfTestNotRun: no warm-up pass under the configuration has ended,
-	// and no probe reached ifbound-dns.
-	selfTestNotRun
-	// selfTestFailed: a warm-up pass ended, and no probe reached
-	// ifbound-dns.
-	selfTestFailed
-	// selfTestPassed: a probe reached ifbound-dns under the
-	// configuration.
-	selfTestPassed
-)
-
-// SelfTestResult is the latest result of the warm-up: Proved is the
-// configuration generation under which a probe reached ifbound-dns, and
-// Missed the generation under which a whole pass ended with no such
-// probe.
-type SelfTestResult struct {
-	At             time.Time
-	Proved, Missed uint64
-}
-
-func (e SelfTestResult) at() time.Time { return e.At }
-
-// applySelfTest takes the result of the warm-up. Only a result for the
-// active configuration counts, and a pass is final for it. It returns
-// the trigger of a convergence when the self-test changed, or "".
-func (s State) applySelfTest(ev SelfTestResult) (State, string) {
-	c, ok := s.Config().(Configured)
-	if !ok {
-		return s, ""
-	}
-	gen, before := c.Active.Gen, s.selfTest
-	switch {
-	case s.selfTest == selfTestNone || s.selfTest == selfTestPassed:
-	case ev.Proved == gen:
-		s.selfTest = selfTestPassed
-	case ev.Missed == gen:
-		s.selfTest = selfTestFailed
-	}
-	if s.selfTest == before {
-		return s, ""
-	}
-	return s, logattr.TriggerSelfTest
-}
-
-// selfTestProblem returns the Problem of the self-test, if there is one.
-// It does not void enforcement: without ifbound-dns, a protected name
-// does not resolve.
-func (s State) selfTestProblem() (reconcile.Problem, bool) {
-	switch s.selfTest {
-	case selfTestNotRun:
-		return reconcile.Problem{Text: "ifbound-dns not connected: no probe reached it yet"}, true
-	case selfTestFailed:
-		return reconcile.Problem{Text: "ifbound-dns not connected: no probe reached it; the self-test tries again at each self-heal"}, true
-	case selfTestNone, selfTestPassed:
-		return reconcile.Problem{}, false
-	default:
-		return reconcile.Problem{Text: "unknown self-test state"}, true
-	}
 }

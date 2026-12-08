@@ -35,6 +35,7 @@ OpenTelemetry semantic conventions do not define these attributes.
 | `ifbound.pf.anchor` | string | development | The name of the pf anchor that ifbound owns. | `"ifbound"` |
 | `ifbound.pf.states.cause` | enum | development | The reason that ifbound ended the pf connection states of the policies. |  |
 | `ifbound.policy.names` | string[] | development | The names of the policies that the event is about. | `["work","bank"]` |
+| `ifbound.probe.domain` | string | development | The domain below which a probe sent its names. | `"example.com"` |
 | `ifbound.report.observe_us` | int | development | The time of the whole DNS report, in microseconds. It includes the wait for a convergence that holds the enforcement, and ifbound.report.wait_us. | `6900` |
 | `ifbound.report.result` | enum | development | The outcome of a DNS report from ifbound-dns. |  |
 | `ifbound.report.wait_us` | int | development | The time that a DNS report waited for the new gate after a convergence changed the enforcement during the report, in microseconds. The report then ran again under the new gate. | `80000` |
@@ -55,7 +56,6 @@ OpenTelemetry semantic conventions do not define these attributes.
 | `interfaces` | The network interfaces changed and the debounce ended. |
 | `self_heal` | The self-heal timer ticked, after a new read of the accounts. |
 | `accounts` | An account read ended, or its time budget ended. |
-| `self_test` | The warm-up self-test result asked for a convergence. |
 | `expiry` | Address entries expired. |
 | `config` | A new configuration was applied. |
 | `firewall_changed` | The watcher found a change of the firewall that ifbound did not make, such as a disabled pf or a new main ruleset. |

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Nagato-Yuzuru/ifbound/internal/daemon/core"
 	"github.com/Nagato-Yuzuru/ifbound/internal/dnsname"
 	"github.com/Nagato-Yuzuru/ifbound/internal/ipc"
 	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
@@ -81,6 +82,19 @@ func (d *Daemon) resolveProbeName(ctx context.Context, name string) {
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 	_, _ = d.cfg.Lookup.Resolve(ctx, name) //nolint:errcheck // only the ifbound-dns report counts
+}
+
+// startProbe runs the probe of e on its own goroutine, with ProbeBudget,
+// and gives its result to the loop. The loop sets the time of the result
+// when it takes it. The probe ends with ctx, so Run waits for it only a
+// short time.
+func (l *loop) startProbe(ctx context.Context, e core.StartProbe) {
+	prove, results := l.prove, l.probeResults
+	l.probing.Go(func() {
+		ctx, cancel := context.WithTimeout(ctx, ProbeBudget)
+		defer cancel()
+		results <- core.ProbeDone{ID: e.ID, Domain: e.Domain, Err: prove(ctx, e.Domain)}
+	})
 }
 
 // probeName returns a new probe name below domain, in canonical form. The

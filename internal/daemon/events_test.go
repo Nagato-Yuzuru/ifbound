@@ -64,8 +64,8 @@ func (h *harness) last(msg string) event {
 }
 
 // wantConvergedBy fails when no convergence event after the first
-// before events has the trigger. Other passes, such as the self-test
-// pass of the warm-up, can run after the pass under test.
+// before events has the trigger. Other passes can run after the pass
+// under test.
 func (h *harness) wantConvergedBy(before int, trigger string) {
 	h.t.Helper()
 	var got []string
@@ -100,7 +100,7 @@ func TestConvergenceEvent(t *testing.T) {
 		}
 		wantAttrs(t, start[0], map[string]any{
 			logattr.ConvergeTrigger: logattr.TriggerStart,
-			// The self-test has not run yet.
+			// No probe has ended yet.
 			logattr.EnforcementState: logattr.StateDegraded,
 		})
 		wantNoAttrs(t, start[0], logattr.ErrorType, logattr.ExceptionMessage)
@@ -336,7 +336,9 @@ func wantApplyEvent(t *testing.T, store func(string, []byte, int) (policy.Config
 }
 
 // Each warm-up round writes one event with its number and the count of
-// its names. The lookups of the harness find no address.
+// its names. A round holds the names that one probe proved, so each
+// apex of configV1 has its own round. The lookups of the harness find no
+// address.
 func TestWarmUpRoundEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, configV1)
@@ -344,19 +346,25 @@ func TestWarmUpRoundEvent(t *testing.T) {
 		h.wantState(daemon.StateReady)
 
 		evs := h.logs.events("warm-up round")
-		if len(evs) != 1 {
-			t.Fatalf("warm-up round events = %d, want 1", len(evs))
+		if len(evs) != 3 {
+			t.Fatalf("warm-up round events = %d, want 3", len(evs))
 		}
-		wantAttrs(t, evs[0], map[string]any{
-			logattr.WarmUpRound:     1,
-			logattr.WarmUpNameCount: 3,
-		})
-		empty, _ := evs[0].attrs[logattr.WarmUpEmpty].Any().([]string)
+		var empty []string
+		rounds := map[int64]bool{}
+		for _, ev := range evs {
+			wantAttrs(t, ev, map[string]any{logattr.WarmUpNameCount: 1})
+			rounds[ev.attrs[logattr.WarmUpRound].Int64()] = true
+			names, _ := ev.attrs[logattr.WarmUpEmpty].Any().([]string)
+			empty = append(empty, names...)
+			wantNoAttrs(t, ev, logattr.WarmUpCancelled, logattr.WarmUpUnproven, logattr.ErrorType)
+		}
+		if !rounds[1] || !rounds[2] || !rounds[3] {
+			t.Errorf("%s of the events = %v, want 1, 2, and 3", logattr.WarmUpRound, rounds)
+		}
 		slices.Sort(empty)
 		if want := []string{"ads.example", "example.com", "example.net"}; !slices.Equal(empty, want) {
 			t.Errorf("%s = %v, want %v", logattr.WarmUpEmpty, empty, want)
 		}
-		wantNoAttrs(t, evs[0], logattr.WarmUpCancelled, logattr.WarmUpUnproven, logattr.ErrorType)
 	})
 }
 

@@ -346,7 +346,7 @@ func TestWarmUpWaitsForTheProbeAndRetriesLater(t *testing.T) {
 		msgs := slices.Clone(logs.msgs)
 		logs.mu.Unlock()
 		if !slices.ContainsFunc(msgs, func(m string) bool {
-			return strings.HasPrefix(m, "WARN warm-up round") && strings.Contains(m, "error.type=probe") &&
+			return strings.HasPrefix(m, "WARN probe failed") && strings.Contains(m, "error.type=probe") &&
 				strings.Contains(m, "exception.message=daemon: probe not seen by ifbound-dns")
 		}) {
 			t.Errorf("no warning with the probe error for the failed probe: %q", msgs)

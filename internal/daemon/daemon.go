@@ -72,6 +72,19 @@ const (
 	// InterfaceDebounce is the delay from the first interface change to
 	// the convergence. Changes inside the delay share that convergence.
 	InterfaceDebounce = core.InterfaceDebounce
+	// ProbeConcurrency is the maximum number of probes in work at one
+	// time.
+	ProbeConcurrency = core.ProbeConcurrency
+	// ProbeRetryMin is the wait before the next probe of a domain after
+	// its first failed probe in a row. Each further failure doubles the
+	// wait up to ProbeRetryMax.
+	ProbeRetryMin = core.ProbeRetryMin
+	// ProbeRetryMax is the longest wait before the next probe of a
+	// domain whose probes fail.
+	ProbeRetryMax = core.ProbeRetryMax
+	// ProbeBackstop is the wait before the next probe of a domain after
+	// a probe that passed.
+	ProbeBackstop = core.ProbeBackstop
 )
 
 // Errors of the request methods.
@@ -282,16 +295,32 @@ func (c Config) check() error {
 // change takes effect at the next convergence, so for up to
 // SelfHealInterval a new host entry is not blocked.
 //
+// Run probes the resolver path of each apex of the configuration, and of
+// each domain that the convergence reports as shadowed: a probe proves
+// that the queries for the names below the domain go to ifbound-dns
+// (see Daemon.probe). The probes of a configuration start after its
+// first convergence. Each domain gets a new probe at once after a new
+// configuration, after a convergence that wrote or removed a resolver
+// entry, and after a convergence that read another resolver state. A
+// probe that fails tries again after ProbeRetryMin, and each further
+// failure doubles the wait up to ProbeRetryMax. A probe that passed
+// runs again after ProbeBackstop. At most ProbeConcurrency probes are in
+// work at one time, outside the loop, and each one gets ProbeBudget.
+// While the last probe of a domain failed, and before the first probe of
+// a domain ended, the state is StateDegraded with a reason "ifbound-dns
+// not connected" that names the domain. A configuration without names
+// has no probe and no such reason.
+//
 // In StateReady and StateDegraded, Run resolves the names that the
 // configuration lists through Config.Lookup: each exact destination and
-// the domain of each suffix destination. Before the lookup of a name, a
-// probe below the name must prove that its queries go to ifbound-dns. A
-// name whose probe fails gets another try after SelfHealInterval. At
-// most WarmUpConcurrency names are in work at one time, outside the
-// loop. The probe of a name gets ProbeBudget, and its lookup gets
-// WarmUpTimeout. A failed lookup is logged and skipped. The warm-up stops when the state
-// leaves these two states or the configuration changes, and then starts
-// again under the new state or configuration. Its lookups that already
+// the domain of each suffix destination. A name gets its lookup after a
+// probe proved the path of its domain, and once more after each later
+// pass that follows a new configuration, a resolver write, or another
+// resolver state. At most WarmUpConcurrency lookups are in work at one
+// time, outside the loop, and each one gets WarmUpTimeout. A failed
+// lookup is logged and skipped. The lookups stop when the state leaves
+// these two states or the configuration changes, and then start again
+// under the new state or configuration. The lookups that already
 // started run to their end. Run returns after every lookup has returned.
 //
 // Run reads the users and groups that the scopes name through
@@ -308,14 +337,6 @@ func (c Config) check() error {
 // longer than AccountReadTimeout. Run does not wait for a lookup that
 // hangs: the lookup goes on after Run returns, until its system call
 // returns, and its result is dropped.
-//
-// The probes of the warm-up are also the self-test of ifbound-dns. Under
-// each configuration, the state is StateDegraded with the reason
-// "ifbound-dns not connected" until a probe reaches ifbound-dns. The
-// warm-up tries the names again after SelfHealInterval. The first probe
-// that reaches ifbound-dns removes the reason until the configuration
-// changes. A configuration without names has no warm-up, so it has no
-// self-test and no reason.
 //
 // Run polls the firewall for a change that another program makes, such
 // as a disabled pf or a flushed or replaced main ruleset (see
@@ -337,14 +358,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if !d.started.CompareAndSwap(false, true) {
 		return ErrAlreadyRunning
 	}
-	warm := newWarmUp(d.cfg.Lookup, d.probe, d.cfg.Logger)
+	warm := newWarmUp(d.cfg.Lookup, d.cfg.Logger)
 	// The warm-up ends with ctx. Run waits for its lookups after done
 	// closes: a lookup can wait for its report, and that report then
 	// ends with ErrStopped.
 	defer warm.wait()
 	defer close(d.done)
 
-	l := newLoop(d.cfg, d.store, d.openBook, &d.status, &d.view)
+	l := newLoop(d.cfg, d.store, d.openBook, d.probe, &d.status, &d.view)
+	// Each probe ends with ctx, and its result has room in the channel.
+	defer l.probing.Wait()
 	// Before done closes, so that a new daemon can open the book. The
 	// reports stop first: a closed gate turns away each new report, and
 	// the exclusive section waits for each report that runs.
@@ -397,9 +420,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 			l.drive(ctx, r)
 		case now := <-wake.C:
 			l.drive(ctx, core.Tick{At: now})
-		case <-warm.results:
-			r := warm.result()
-			l.drive(ctx, core.SelfTestResult{At: time.Now(), Proved: r.proved, Missed: r.missed})
+		case r := <-l.probeResults:
+			r.At = time.Now()
+			l.drive(ctx, r)
 		}
 	}
 }

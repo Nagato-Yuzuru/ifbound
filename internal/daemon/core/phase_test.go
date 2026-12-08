@@ -84,13 +84,13 @@ func (sh shell) pass(s State, at time.Time, rep reconcile.Report, err error) Sta
 var errLoad = errors.New("load failed")
 
 // ready returns a state with the configuration of scoped(alice), the
-// loaded book, the ruleset r1 installed, the self-test passed, and a
+// loaded book, the ruleset r1 installed, each probe passed, and a
 // good account read. The shell sh answers the host file read.
 func ready(t *testing.T, sh shell) State {
 	t.Helper()
 	s, effects := sh.drain(State{}, ConfigRead{At: t0, Config: scoped([]string{"alice"}, nil)})
 	s = sh.pass(s, t0, reconcile.Report{Installed: "r1"}, nil)
-	s, _ = sh.drain(s, SelfTestResult{At: t0, Proved: 1})
+	s = passProbes(s)
 	r := readOf(t, effects)
 	s, _ = sh.drain(s, AccountsRead{At: t0, ID: r.ID, Users: map[string]Lookup{"alice": {ID: 501, Found: true}}})
 	return s
@@ -126,14 +126,14 @@ func TestPhaseOfEachInputState(t *testing.T) {
 		{"accounts: no good value", func(t *testing.T) State {
 			s, _ := shell{}.drain(State{}, ConfigRead{At: t0, Config: scoped([]string{"alice"}, nil)})
 			s = shell{}.pass(s, t0, reconcile.Report{Installed: "r1"}, nil)
-			s, _ = shell{}.drain(s, SelfTestResult{At: t0, Proved: 1})
+			s = passProbes(s)
 			return s
 		}, Degraded, "accounts are not read yet"},
 		{"accounts: good value and a new error", func(t *testing.T) State {
 			s := ready(t, shell{})
 			s, effects := shell{}.drain(s, ConfigRead{At: at(time.Second), Config: scoped([]string{"alice"}, nil)})
 			s = shell{}.pass(s, at(time.Second), reconcile.Report{Installed: "r1"}, nil)
-			s, _ = shell{}.drain(s, SelfTestResult{At: at(time.Second), Proved: 2})
+			s = passProbes(s)
 			r := readOf(t, effects)
 			s, _ = shell{}.drain(s, AccountsRead{At: at(time.Second), ID: r.ID, Users: map[string]Lookup{"alice": {Err: errRead}}})
 			return s
@@ -153,7 +153,7 @@ func TestPhaseOfEachConfigurationAndBookState(t *testing.T) {
 	installed := func(rep reconcile.Report, err error) func() State {
 		return func() State {
 			s := shell{}.pass(configured(), t0, rep, err)
-			s, _ = shell{}.drain(s, SelfTestResult{At: t0, Proved: 1})
+			s = passProbes(s)
 			return s
 		}
 	}
@@ -185,13 +185,13 @@ func TestPhaseOfEachConfigurationAndBookState(t *testing.T) {
 		{"installed with a voiding problem", installed(reconcile.Report{Installed: "r1", Problems: []reconcile.Problem{{Text: "pf disabled", Voids: true}}}, nil), Unenforced, "pf disabled"},
 		{"installed and the pass failed", installed(reconcile.Report{Installed: "r1"}, errLoad), Degraded, "convergence failed: load failed"},
 		{"not installed", installed(reconcile.Report{}, errLoad), Unenforced, "convergence failed"},
-		{"self-test not passed", func() State {
+		{"no probe passed", func() State {
 			return shell{}.pass(configured(), t0, reconcile.Report{Installed: "r1"}, nil)
 		}, Degraded, "ifbound-dns not connected"},
 		{"damaged book", func() State {
 			sh := shell{open: func(OpenBook) BookOpened { return BookOpened{At: t0, Facts: oneAddr, Damage: errLoad} }}
 			s := sh.pass(configured(), t0, reconcile.Report{Installed: "r1"}, nil)
-			s, _ = sh.drain(s, SelfTestResult{At: t0, Proved: 1})
+			s = passProbes(s)
 			return s
 		}, Degraded, "address book is damaged"},
 		{"installed, then a ruleset mismatch", func() State {

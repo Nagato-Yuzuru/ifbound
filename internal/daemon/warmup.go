@@ -33,19 +33,16 @@ const (
 //
 // A lookup is useful only when it goes to ifbound-dns. The system applies
 // a new resolver entry after a delay, and ifbound-dns can be down for a
-// short time, for example when launchd restarts it. So each name first
-// gets a probe (see Daemon.probe), and only a name whose probe succeeded
-// gets its lookup. A name whose probe failed gets another try after
-// SelfHealInterval.
+// short time, for example when launchd restarts it. So a name gets its
+// lookup only after a probe proved the resolver path of its domain (see
+// core.Proven), and once more after each later probe epoch in which the
+// probe passed again.
 //
 // Only the Run goroutine calls its methods. Its lookups run on their own
 // goroutines, outside the loop, so a slow lookup never delays a report.
 type warmUp struct {
 	lookup SystemResolver
-	// prove returns nil when ifbound-dns reported a probe name below
-	// domain before ctx ended. Daemon.probe implements it.
-	prove func(ctx context.Context, domain policy.Domain) error
-	log   *slog.Logger
+	log    *slog.Logger
 	// slots bounds the names in work of all warm-ups together. A stopped
 	// warm-up starts no new name, but it does not stop the lookups that
 	// it started: a system lookup can go on after Resolve returns (see
@@ -53,133 +50,117 @@ type warmUp struct {
 	// budget ends.
 	slots chan struct{}
 	wg    sync.WaitGroup
-	// cancel stops the current warm-up. It is nil when no warm-up was
-	// started for gen while the phase acks.
+	// cancel stops the warm-up of the configuration gen. It is nil
+	// while the phase does not ack.
 	cancel context.CancelFunc
-	gen    uint64
-	// results receives a value when res changes. It has room for one
-	// value, and a send that finds it full is dropped: the loop reads the
-	// latest res.
-	results chan struct{}
-	resMu   sync.Mutex
-	res     warmResult
+	// wctx is the life of the rounds of that warm-up in the probe epoch.
+	wctx context.Context //nolint:containedctx // the life of the rounds between two calls of sync
+	gen  uint64
+	// epoch is the probe epoch of wctx.
+	epoch uint64
+	// names is the warm-up names of the configuration gen.
+	names []policy.Domain
+	// looked holds, for each name that got a lookup in this warm-up, the
+	// probe epoch of core.Proven at its last lookup.
+	looked map[policy.Domain]uint64
+	// round counts the rounds of this warm-up.
+	round int
 }
 
-// warmResult holds the latest configuration generations of the
-// self-test: proved is the generation under which a probe reached
-// ifbound-dns, and missed the generation under which a whole pass
-// ended with no such probe.
-type warmResult struct {
-	proved, missed uint64
+func newWarmUp(lookup SystemResolver, log *slog.Logger) *warmUp {
+	return &warmUp{lookup: lookup, log: log, slots: make(chan struct{}, WarmUpConcurrency)}
 }
 
-func newWarmUp(lookup SystemResolver, prove func(context.Context, policy.Domain) error, log *slog.Logger) *warmUp {
-	return &warmUp{
-		lookup: lookup, prove: prove, log: log,
-		slots:   make(chan struct{}, WarmUpConcurrency),
-		results: make(chan struct{}, 1),
-	}
-}
-
-// sync runs one warm-up for each configuration while the phase acks. It
-// stops the warm-up when the configuration changes or the phase stops
-// acking. A warm-up starts again from its first name when the phase acks
-// again: the reports of its lookups were not acked meanwhile.
+// sync runs the warm-up of the active configuration while the phase
+// acks. It stops the warm-up when the configuration changes or the
+// phase stops acking. A warm-up starts again from its first name when
+// the phase acks again: the reports of its lookups were not acked
+// meanwhile. Each call starts one round for the names that a probe
+// proved in a newer epoch than the epoch of their last lookup.
+//
+// A name can wait for a slot longer than its proof holds. So a new
+// probe epoch stops the names that wait, and they get a new round after
+// a probe passes in the new epoch. The lookups that already started run
+// to their end.
 func (w *warmUp) sync(ctx context.Context, l *loop) {
 	_, open := l.gate.State.(core.Open)
 	a, _ := l.active()
+	epoch := core.ProbeEpoch(l.core)
 	if w.cancel != nil && (!open || w.gen != a.Gen) {
 		w.cancel()
 		w.cancel = nil
 	}
-	if w.cancel != nil || !open {
+	if !open {
 		return
 	}
-	names := core.WarmUpNames(a.Config)
-	var wctx context.Context
-	wctx, w.cancel = context.WithCancel(ctx)
-	w.gen = a.Gen
-	gen := a.Gen
-	w.wg.Go(func() { w.run(wctx, ctx, names, gen) })
-}
-
-// run warms up names in passes until each name had a successful probe,
-// or wctx ends. wctx is the life of the warm-up, and ctx is the life of
-// Run. Each pass writes one round event, also a pass that wctx stopped.
-func (w *warmUp) run(wctx, ctx context.Context, names []policy.Domain, gen uint64) {
-	for round := 1; ; round++ {
-		r := w.pass(wctx, ctx, names, gen)
-		cancelled := wctx.Err() != nil
-		w.logRound(ctx, round, len(names), cancelled, r)
-		if cancelled || len(r.unproven) == 0 {
-			return
-		}
-		if len(r.unproven) == len(names) {
-			w.report(func(r *warmResult) { r.missed = gen })
-		}
-		names = r.unproven
-		select {
-		case <-wctx.Done():
-			return
-		case <-time.After(SelfHealInterval):
-		}
+	if w.cancel == nil {
+		w.wctx, w.cancel = context.WithCancel(ctx)
+		w.gen, w.names, w.looked, w.round = a.Gen, core.WarmUpNames(a.Config), make(map[policy.Domain]uint64), 0
+		w.epoch = epoch
 	}
+	if w.epoch != epoch {
+		w.cancel()
+		w.wctx, w.cancel = context.WithCancel(ctx)
+		w.epoch = epoch
+	}
+	var names []policy.Domain
+	for _, n := range w.names {
+		epoch, proven := core.Proven(l.core, n)
+		if last, done := w.looked[n]; !proven || done && last >= epoch {
+			continue
+		}
+		w.looked[n] = epoch
+		names = append(names, n)
+	}
+	if len(names) == 0 {
+		return
+	}
+	w.round++
+	wctx, round := w.wctx, w.round
+	w.wg.Go(func() {
+		r := w.pass(wctx, ctx, names)
+		w.logRound(ctx, round, len(names), wctx.Err() != nil, r)
+	})
 }
 
-// roundResult is the outcome of one pass. failed and empty are names
-// whose probe succeeded; errs holds the errors of the failed probes and
+// roundResult is the outcome of one round: the names whose lookup
+// failed, the names without an answer, and the errors of the failed
 // lookups.
 type roundResult struct {
-	unproven      []policy.Domain
 	failed, empty []string
 	errs          []error
 }
 
-// warmOutcome is the outcome of the work on one name.
+// warmOutcome is the outcome of the lookup of one name.
 type warmOutcome uint8
 
 const (
 	warmResolved warmOutcome = iota // the lookup succeeded
-	warmStopped                     // wctx ended during the probe
-	warmUnproven                    // the probe failed
 	warmEmpty                       // the lookup gave no addresses in time
 	warmFailed                      // the lookup failed
 )
 
-// add puts the outcome of the work on name into r.
+// add puts the outcome of the lookup of name into r.
 func (r *roundResult) add(name policy.Domain, o warmOutcome, err error) {
 	switch o {
-	case warmResolved, warmStopped:
-		return
-	case warmUnproven:
-		r.unproven = append(r.unproven, name)
+	case warmResolved:
 	case warmEmpty:
-		r.empty = append(r.empty, name.String())
-		return // normal: see warm
+		r.empty = append(r.empty, name.String()) // normal: see warm
 	case warmFailed:
 		r.failed = append(r.failed, name.String())
+		r.errs = append(r.errs, err) // the error of the lookup names the name
 	default:
 		r.failed = append(r.failed, name.String())
+		r.errs = append(r.errs, err)
 	}
-	r.errs = append(r.errs, err) // the errors of the probe and of the lookup name the name
 }
 
-// logRound writes the event of one warm-up round of count names. A failed
-// lookup is a warning, and so is a failed probe in a first round that
-// was not cancelled. A failed probe in a later round is debug: the
-// warm-up tries the name again at each self-heal, and the self-test
-// reason tells the state.
+// logRound writes the event of one warm-up round of count names. A
+// failed lookup is a warning.
 func (w *warmUp) logRound(ctx context.Context, round, count int, cancelled bool, r roundResult) {
 	attrs := []slog.Attr{slog.Int(logattr.WarmUpRound, round), slog.Int(logattr.WarmUpNameCount, count)}
 	if cancelled {
 		attrs = append(attrs, slog.Bool(logattr.WarmUpCancelled, true))
-	}
-	if len(r.unproven) > 0 {
-		names := make([]string, len(r.unproven))
-		for i, n := range r.unproven {
-			names[i] = n.String()
-		}
-		attrs = append(attrs, slog.Any(logattr.WarmUpUnproven, names))
 	}
 	if len(r.failed) > 0 {
 		attrs = append(attrs, slog.Any(logattr.WarmUpFailed, r.failed))
@@ -189,22 +170,16 @@ func (w *warmUp) logRound(ctx context.Context, round, count int, cancelled bool,
 	}
 	level := slog.LevelDebug
 	if len(r.errs) > 0 {
-		errType := logattr.ErrorTypeProbe
-		if len(r.failed) > 0 {
-			errType = logattr.ErrorTypeLookup
-		}
-		attrs = append(attrs, slog.String(logattr.ErrorType, errType),
+		attrs = append(attrs, slog.String(logattr.ErrorType, logattr.ErrorTypeLookup),
 			slog.String(logattr.ExceptionMessage, errors.Join(r.errs...).Error()))
-		if len(r.failed) > 0 || (round == 1 && !cancelled) {
-			level = slog.LevelWarn
-		}
+		level = slog.LevelWarn
 	}
 	w.log.LogAttrs(ctx, level, "warm-up round", attrs...)
 }
 
-// pass starts the work on one name when a slot is free, until wctx ends.
-// It returns when the work on each started name has ended.
-func (w *warmUp) pass(wctx, ctx context.Context, names []policy.Domain, gen uint64) roundResult {
+// pass starts the lookup of one name when a slot is free, until wctx
+// ends. It returns when each lookup that it started has ended.
+func (w *warmUp) pass(wctx, ctx context.Context, names []policy.Domain) roundResult {
 	var (
 		wg sync.WaitGroup
 		mu sync.Mutex
@@ -216,7 +191,7 @@ func (w *warmUp) pass(wctx, ctx context.Context, names []policy.Domain, gen uint
 		}
 		wg.Go(func() {
 			defer func() { <-w.slots }()
-			o, err := w.warm(wctx, ctx, name, gen)
+			o, err := w.warm(ctx, name)
 			mu.Lock()
 			r.add(name, o, err)
 			mu.Unlock()
@@ -242,26 +217,15 @@ func (w *warmUp) acquire(wctx context.Context) bool {
 	return true
 }
 
-// warm probes below name, and then resolves name when the probe
-// succeeded. It returns the outcome and its error. The lookup ends with
-// its budget or with ctx, not with wctx: see warmUp.slots.
-func (w *warmUp) warm(wctx, ctx context.Context, name policy.Domain, gen uint64) (warmOutcome, error) {
-	pctx, cancel := context.WithTimeout(wctx, ProbeBudget)
-	err := w.prove(pctx, name)
-	cancel()
-	if err != nil {
-		if wctx.Err() != nil {
-			// The warm-up stopped: the failure tells nothing of the name.
-			return warmStopped, nil
-		}
-		return warmUnproven, err
-	}
-	w.report(func(r *warmResult) { r.proved = gen })
+// warm resolves name. It returns the outcome and its error. The lookup
+// ends with its budget or with ctx, the life of Run, and not with the
+// warm-up: see warmUp.slots.
+func (w *warmUp) warm(ctx context.Context, name policy.Domain) (warmOutcome, error) {
 	lctx, cancel := context.WithTimeout(ctx, WarmUpTimeout)
 	defer cancel()
 	// The report of ifbound-dns learns the answer, so only the error
 	// tells something here.
-	_, err = w.lookup.Resolve(lctx, name.String())
+	_, err := w.lookup.Resolve(lctx, name.String())
 	switch {
 	case err == nil || ctx.Err() != nil:
 		return warmResolved, nil
@@ -273,24 +237,6 @@ func (w *warmUp) warm(wctx, ctx context.Context, name policy.Domain, gen uint64)
 	default:
 		return warmFailed, err
 	}
-}
-
-// report changes the result with f and tells the loop.
-func (w *warmUp) report(f func(*warmResult)) {
-	w.resMu.Lock()
-	f(&w.res)
-	w.resMu.Unlock()
-	select {
-	case w.results <- struct{}{}:
-	default:
-	}
-}
-
-// result returns the latest result.
-func (w *warmUp) result() warmResult {
-	w.resMu.Lock()
-	defer w.resMu.Unlock()
-	return w.res
 }
 
 // wait returns when every lookup of every warm-up has returned.

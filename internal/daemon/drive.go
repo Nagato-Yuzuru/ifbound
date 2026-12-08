@@ -48,6 +48,10 @@ func (l *loop) drive(ctx context.Context, ev core.Event) {
 			l.runSync(ctx, e)
 		case core.ReadAccounts:
 			l.runAsync(ctx, e)
+		case core.StartProbe:
+			l.runAsync(ctx, e)
+		case core.ProbeFailing:
+			l.emit(ctx, e)
 		case core.AccountsOverdue:
 			l.emit(ctx, e)
 		case core.AccountLookupsFailed:
@@ -97,6 +101,8 @@ func (l *loop) runAsync(ctx context.Context, e core.AsyncEffect) {
 	switch e := e.(type) {
 	case core.ReadAccounts:
 		l.readAccounts(ctx, e)
+	case core.StartProbe:
+		l.startProbe(ctx, e)
 	default:
 		panic(fmt.Sprintf("daemon: unknown async effect %T", e))
 	}
@@ -129,6 +135,9 @@ func (l *loop) emit(ctx context.Context, e core.OutEffect) {
 	case core.WatchFailing:
 		l.log.WarnContext(ctx, "watch of the firewall failed",
 			slog.String(logattr.ErrorType, logattr.ErrorTypePlatform), slog.String(logattr.ExceptionMessage, e.Err.Error()))
+	case core.ProbeFailing:
+		l.log.WarnContext(ctx, "probe failed", slog.String(logattr.ProbeDomain, e.Domain.String()),
+			slog.String(logattr.ErrorType, logattr.ErrorTypeProbe), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	default:
 		panic(fmt.Sprintf("daemon: unknown out effect %T", e))
 	}

@@ -44,11 +44,6 @@ attributes:
           brief: An account read ended, or its time budget ended.
           stability: development
           annotations: {go: {name: TriggerAccounts}}
-        - id: self_test
-          value: "self_test"
-          brief: The warm-up self-test result asked for a convergence.
-          stability: development
-          annotations: {go: {name: TriggerSelfTest}}
         - id: expiry
           value: "expiry"
           brief: Address entries expired.
@@ -189,6 +184,12 @@ attributes:
     brief: The user ID of the process on the other end of a socket.
     examples: [501]
     annotations: {go: {name: PeerUID}}
+  - key: ifbound.probe.domain
+    type: string
+    stability: development
+    brief: The domain below which a probe sent its names.
+    examples: ["example.com"]
+    annotations: {go: {name: ProbeDomain}}
   - key: ifbound.backoff_ms
     type: int
     stability: development

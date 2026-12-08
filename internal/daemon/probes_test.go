@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"github.com/Nagato-Yuzuru/ifbound/internal/daemon"
+	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
 )
 
 const notConnected = "ifbound-dns not connected"
 
-// configIPOnly lists no name, so it has no self-test.
+// configIPOnly lists no name, so it has no probe target.
 const configIPOnly = header + `
 [[policy]]
 name = "ips"
@@ -34,24 +35,28 @@ func startDNSDown(t *testing.T, cfgText string) *harness {
 }
 
 // Until a probe reaches ifbound-dns, the state is Degraded, also before
-// the first warm-up pass ends.
-func TestSelfTestIsDegradedBeforeTheFirstProbePasses(t *testing.T) {
+// the first probe ends.
+func TestStateIsDegradedBeforeTheFirstProbePasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := startDNSDown(t, configV1)
 		defer h.stop()
-		time.Sleep(daemon.WarmUpTimeout / 2)
+		time.Sleep(daemon.ProbeBudget / 2)
 		if st := h.status(); st.State != daemon.StateDegraded || !notConnectedReason(st) {
 			t.Errorf("no probe passed yet: status = %v %q, want degraded with %q", st.State, st.Reasons, notConnected)
 		}
 	})
 }
 
-func TestSelfTestReportsNotConnectedUntilAProbePasses(t *testing.T) {
+// While the probes fail, the state is Degraded and reports get an ack.
+// A probe that fails tries again after ProbeRetryMax at the latest. A
+// probe that passed runs again after ProbeBackstop, and so finds a path
+// that broke with no change that a convergence reads.
+func TestProbesFollowTheResolverPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := startDNSDown(t, configV1)
 		defer h.stop()
 
-		time.Sleep(daemon.WarmUpTimeout + time.Second)
+		time.Sleep(daemon.ProbeBudget + time.Second)
 		for i := range 4 {
 			st := h.status()
 			if st.State != daemon.StateDegraded || !notConnectedReason(st) {
@@ -65,19 +70,46 @@ func TestSelfTestReportsNotConnectedUntilAProbePasses(t *testing.T) {
 		}
 
 		h.spec.dns.down.Store(false)
-		time.Sleep(daemon.SelfHealInterval + daemon.WarmUpTimeout + time.Second)
+		time.Sleep(daemon.ProbeRetryMax + daemon.ProbeBudget)
 		h.wantState(daemon.StateReady)
 
-		// The pass is final for the configuration.
 		h.spec.dns.down.Store(true)
-		time.Sleep(3 * (daemon.SelfHealInterval + daemon.WarmUpTimeout))
+		time.Sleep(daemon.ProbeBackstop + daemon.ProbeBudget + time.Second)
+		if st := h.status(); st.State != daemon.StateDegraded || !notConnectedReason(st) {
+			t.Errorf("after the backstop probe failed: status = %v %q, want degraded with %q", st.State, st.Reasons, notConnected)
+		}
+	})
+}
+
+// A probe follows the write that repairs a resolver entry at once. It
+// does not wait for the retry wait of the probes that failed before. The
+// state is Ready one self-heal after the fault clears.
+func TestProbeFollowsTheWriteThatRepairsAnEntry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := startDNSDown(t, configV1)
+		defer h.stop()
+		// The probes fail until the retry wait is ProbeRetryMax.
+		time.Sleep(4 * daemon.ProbeRetryMax)
+		if st := h.status(); st.State != daemon.StateDegraded || !notConnectedReason(st) {
+			t.Fatalf("precondition: status = %v %q, want degraded with %q", st.State, st.Reasons, notConnected)
+		}
+
+		for _, name := range []string{"ads.example", "example.com", "example.net"} {
+			d, err := policy.ParseDomain(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.world.RemoveResolverEntry(d)
+		}
+		h.spec.dns.down.Store(false)
+		heal()
 		h.wantState(daemon.StateReady)
 	})
 }
 
-// Each configuration has its own self-test: after an Apply, the state is
-// Degraded until a probe passes under the new configuration.
-func TestSelfTestRunsAgainForANewConfig(t *testing.T) {
+// A new configuration starts new probes: after an Apply, the state is
+// Degraded until the probes pass under the new configuration.
+func TestProbesRunAgainForANewConfig(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, configV1)
 		defer h.stop()
@@ -86,18 +118,19 @@ func TestSelfTestRunsAgainForANewConfig(t *testing.T) {
 		if _, err := h.d.Apply(t.Context(), []byte(configV2)); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(daemon.ProbeBudget + time.Second)
 		if st := h.status(); st.State != daemon.StateDegraded || !notConnectedReason(st) {
 			t.Fatalf("after Apply without ifbound-dns: status = %v %q, want degraded", st.State, st.Reasons)
 		}
 		h.spec.dns.down.Store(false)
-		time.Sleep(daemon.SelfHealInterval + daemon.WarmUpTimeout + time.Second)
+		time.Sleep(daemon.ProbeRetryMax + daemon.ProbeBudget)
 		h.wantState(daemon.StateReady)
 	})
 }
 
 // A configuration without names sends no query to ifbound-dns, so there
-// is no self-test and no reason.
-func TestSelfTestNeedsANameToProbe(t *testing.T) {
+// is no probe and no reason.
+func TestConfigWithoutNamesHasNoProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := startDNSDown(t, configIPOnly)
 		defer h.stop()
@@ -108,13 +141,13 @@ func TestSelfTestNeedsANameToProbe(t *testing.T) {
 	})
 }
 
-// An Apply of a configuration without names ends the self-test of the
-// configuration before it, and so its reason.
-func TestApplyWithoutNamesEndsTheSelfTest(t *testing.T) {
+// An Apply of a configuration without names ends the probes of the
+// configuration before it, and so their reasons.
+func TestApplyWithoutNamesEndsTheProbes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := startDNSDown(t, configV1)
 		defer h.stop()
-		time.Sleep(daemon.WarmUpTimeout + time.Second)
+		time.Sleep(daemon.ProbeBudget + time.Second)
 		if st := h.status(); !notConnectedReason(st) {
 			t.Fatalf("precondition: status = %v %q, want %q", st.State, st.Reasons, notConnected)
 		}

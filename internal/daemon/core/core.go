@@ -49,11 +49,11 @@ type State struct {
 	gen uint64
 	// retain is the retain of the first good configuration. It is the
 	// retain of the book for the life of the daemon.
-	retain   time.Duration
-	enf      enforcement
-	reports  reports
-	selfTest selfTest
-	watch    watch
+	retain  time.Duration
+	enf     enforcement
+	reports reports
+	probes  probes
+	watch   watch
 
 	// healAt is the time of the next self-heal, or zero for none.
 	healAt time.Time
@@ -140,7 +140,8 @@ func (Converge) isSync()   {}
 // that is older than the latest one does not move the time back. A timer
 // whose time the event reaches fires first. Step asks for at most one
 // convergence for each event, and Converge is then the last effect. The
-// trigger of the event comes before the trigger of a timer.
+// trigger of the event comes before the trigger of a timer. Each Step
+// starts the probes that are due.
 func Step(s State, ev Event) (State, []Effect) {
 	wasOverdue := s.accounts.overdue(s.now)
 	if t := ev.at(); t.After(s.now) {
@@ -171,8 +172,8 @@ func Step(s State, ev Event) (State, []Effect) {
 		s, out, trigger = s.applyReportFailed(ev, out)
 	case ReportSucceeded:
 		s = s.applyReportSucceeded()
-	case SelfTestResult:
-		s, trigger = s.applySelfTest(ev)
+	case ProbeDone:
+		s, out = s.applyProbeDone(ev, out)
 	case AccountsRead:
 		var changed bool
 		if s, out, changed = s.applyAccounts(ev, out); changed {
@@ -200,6 +201,7 @@ func Step(s State, ev Event) (State, []Effect) {
 	case WatchSucceeded:
 		s.watch.failure = nil
 	}
+	s, out = s.startProbes(out)
 	if trigger = cmp.Or(trigger, timer); trigger != "" {
 		out = append(out, Converge{Trigger: trigger})
 	}
@@ -255,6 +257,9 @@ func NextWake(s State) (time.Time, bool) {
 	add(s.healAt)
 	add(s.debounceAt)
 	add(s.watch.repairAt)
+	if t, ok := s.probeWake(); ok {
+		add(t)
+	}
 	if b, ok := s.loadedBook(); ok {
 		if t, due := b.expiry(); due {
 			add(t)
