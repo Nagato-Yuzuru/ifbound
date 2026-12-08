@@ -106,7 +106,7 @@ func TestPassStartedPastTheAccountDeadlineReadsTheHostsBeforeItConverges(t *test
 			conv = i
 		case ReadAccounts, AccountsOverdue, AccountLookupsFailed, ReadKernelHosts, HostsReadFailed, KernelHostsFailed,
 			OpenBook, AdoptBook, ExpireBook, PruneBook, ReportPathFailed, RepairPlanned, WatchFailing,
-			StartProbe, ProbeFailing:
+			StartProbe, ProbeFailing, WarmUp:
 		}
 	}
 	if read < 0 || conv != len(effects)-1 {

@@ -240,37 +240,20 @@ attributes:
     examples:
       - ["line 3: b..example.net.", "line 7: x..www.example.com"]
     annotations: {go: {name: HostsLines}}
-  - key: ifbound.warmup.round
-    type: int
-    stability: development
-    brief: >-
-      The number of the warm-up round under the configuration. The first
-      round is 1.
-    examples: [1]
-    annotations: {go: {name: WarmUpRound}}
   - key: ifbound.warmup.name_count
     type: int
     stability: development
-    brief: The number of names in the warm-up round.
+    brief: The number of names that the warm-up event covers.
     examples: [4]
     annotations: {go: {name: WarmUpNameCount}}
   - key: ifbound.warmup.cancelled
     type: boolean
     stability: development
     brief: >-
-      The round stopped before its end, because the configuration or the
-      state changed. The lists hold only the names that were done.
+      The lookups stopped before their end, because the configuration or
+      the state changed. The lists hold only the names that were done.
     examples: [true]
     annotations: {go: {name: WarmUpCancelled}}
-  - key: ifbound.warmup.unproven
-    type: string[]
-    stability: development
-    brief: >-
-      The names whose probe did not prove that their queries go to
-      ifbound-dns. The warm-up tries them again in the next round.
-    examples:
-      - ["example.com"]
-    annotations: {go: {name: WarmUpUnproven}}
   - key: ifbound.warmup.failed
     type: string[]
     stability: development

@@ -368,7 +368,7 @@ func (g *getaddrinfo) hook(ctx context.Context, _ string) ([]netip.Addr, error) 
 }
 
 func TestWarmUpResolvesExactlyTheListedNames(t *testing.T) {
-	many := seqNames("m", 3*daemon.WarmUpConcurrency+1)
+	many := seqNames("m", 3*daemon.ProbeConcurrency+1)
 	tests := []struct {
 		name string
 		cfg  string
@@ -529,13 +529,13 @@ func TestWarmUpStopsWhenEnforcementEndsAndStartsAgain(t *testing.T) {
 		h.wantState(daemon.StateReady)
 
 		// An interface change converges before the held lookups reach
-		// WarmUpTimeout.
+		// ProbeBudget.
 		world.SetProblems([]reconcile.Problem{unreferenced}, nil)
 		h.inv.Set(en0, utun0)
 		time.Sleep(daemon.InterfaceDebounce)
 		synctest.Wait()
 		h.wantState(daemon.StateUnenforced)
-		h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
+		h.wantOnceSomeOf(names, daemon.ProbeConcurrency, nil)
 		first := h.net.counts()
 
 		close(hold.release)
@@ -570,7 +570,7 @@ func TestWarmUpRestartsAfterConfigChange(t *testing.T) {
 	})
 	t.Run("during a warm-up", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			before := seqNames("n", 2*daemon.WarmUpConcurrency)
+			before := seqNames("n", 2*daemon.ProbeConcurrency)
 			world := reconciletest.NewWorld()
 			cfgText := warmText(before...)
 			cfg := parse(t, cfgText)
@@ -580,7 +580,7 @@ func TestWarmUpRestartsAfterConfigChange(t *testing.T) {
 			h := startWarm(t, world, snapshotPath(t), cfgText, net)
 			defer h.stop()
 			h.wantState(daemon.StateReady)
-			h.wantOnceSomeOf(before, daemon.WarmUpConcurrency, nil)
+			h.wantOnceSomeOf(before, daemon.ProbeConcurrency, nil)
 			want := h.net.counts()
 
 			if err := h.d.Reconfigure(t.Context(), warmConfig(t, before[0], "m1.example")); err != nil {
@@ -662,7 +662,7 @@ func TestWarmUpWaitsUntilTheResolverEntriesApply(t *testing.T) {
 // a probe passes on the new path.
 func TestWarmUpStopsTheWaitingNamesWhenTheResolverPathChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		names := seqNames("q", daemon.WarmUpConcurrency+2)
+		names := seqNames("q", daemon.ProbeConcurrency+2)
 		world := reconciletest.NewWorld()
 		cfgText := warmText(names...)
 		cfg := parse(t, cfgText)
@@ -671,7 +671,7 @@ func TestWarmUpStopsTheWaitingNamesWhenTheResolverPathChanges(t *testing.T) {
 		net.hook = hold.hook
 		h := startWarm(t, world, snapshotPath(t), cfgText, net)
 		defer h.stop()
-		h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
+		h.wantOnceSomeOf(names, daemon.ProbeConcurrency, nil)
 		started := h.net.counts()
 
 		// An external tool removes the entries. The daemon writes them
@@ -699,10 +699,10 @@ func TestWarmUpStopsTheWaitingNamesWhenTheResolverPathChanges(t *testing.T) {
 	})
 }
 
-func TestWarmUpConcurrencyBound(t *testing.T) {
+func TestProbeConcurrencyBound(t *testing.T) {
 	t.Run("one warm-up", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			names := seqNames("c", 3*daemon.WarmUpConcurrency)
+			names := seqNames("c", 3*daemon.ProbeConcurrency)
 			world := reconciletest.NewWorld()
 			cfgText := warmText(names...)
 			cfg := parse(t, cfgText)
@@ -711,20 +711,20 @@ func TestWarmUpConcurrencyBound(t *testing.T) {
 			net.hook = hold.hook
 			h := startWarm(t, world, snapshotPath(t), cfgText, net)
 			defer h.stop()
-			if n, _ := net.load(); n != daemon.WarmUpConcurrency {
-				t.Errorf("%d lookups in flight, want %d", n, daemon.WarmUpConcurrency)
+			if n, _ := net.load(); n != daemon.ProbeConcurrency {
+				t.Errorf("%d lookups in flight, want %d", n, daemon.ProbeConcurrency)
 			}
 			close(hold.release)
 			synctest.Wait()
-			if _, most := net.load(); most != daemon.WarmUpConcurrency {
-				t.Errorf("at most %d lookups at one time, want %d", most, daemon.WarmUpConcurrency)
+			if _, most := net.load(); most != daemon.ProbeConcurrency {
+				t.Errorf("at most %d lookups at one time, want %d", most, daemon.ProbeConcurrency)
 			}
 			h.wantCounts(once(names...))
 		})
 	})
 	t.Run("a timed-out lookup frees its slot", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			names := seqNames("t", daemon.WarmUpConcurrency+1)
+			names := seqNames("t", daemon.ProbeConcurrency+1)
 			world := reconciletest.NewWorld()
 			cfgText := warmText(names...)
 			cfg := parse(t, cfgText)
@@ -733,11 +733,11 @@ func TestWarmUpConcurrencyBound(t *testing.T) {
 			net.hook = hold.hook
 			h := startWarm(t, world, snapshotPath(t), cfgText, net)
 			defer h.stop()
-			h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
+			h.wantOnceSomeOf(names, daemon.ProbeConcurrency, nil)
 
-			time.Sleep(daemon.WarmUpTimeout - time.Millisecond)
+			time.Sleep(daemon.ProbeBudget - time.Millisecond)
 			synctest.Wait()
-			h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
+			h.wantOnceSomeOf(names, daemon.ProbeConcurrency, nil)
 			time.Sleep(time.Millisecond)
 			synctest.Wait()
 			h.wantCounts(once(names...))
@@ -746,7 +746,7 @@ func TestWarmUpConcurrencyBound(t *testing.T) {
 	})
 }
 
-func TestWarmUpConcurrencyBoundAcrossConfigChanges(t *testing.T) {
+func TestProbeConcurrencyBoundAcrossConfigChanges(t *testing.T) {
 	t.Run("lookups that ignore their ctx", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			world := reconciletest.NewWorld()
@@ -758,15 +758,15 @@ func TestWarmUpConcurrencyBoundAcrossConfigChanges(t *testing.T) {
 			h := startWarm(t, world, snapshotPath(t), cfgText, net)
 			defer h.stop()
 			h.reconfigureTo("b", "c", "d")
-			if _, most := net.load(); most > daemon.WarmUpConcurrency {
-				t.Errorf("at most %d lookups at one time, want at most %d", most, daemon.WarmUpConcurrency)
+			if _, most := net.load(); most > daemon.ProbeConcurrency {
+				t.Errorf("at most %d lookups at one time, want at most %d", most, daemon.ProbeConcurrency)
 			}
 			close(hold.release)
 			synctest.Wait()
-			if _, most := net.load(); most > daemon.WarmUpConcurrency {
-				t.Errorf("at most %d lookups at one time, want at most %d", most, daemon.WarmUpConcurrency)
+			if _, most := net.load(); most > daemon.ProbeConcurrency {
+				t.Errorf("at most %d lookups at one time, want at most %d", most, daemon.ProbeConcurrency)
 			}
-			h.wantOnceSomeOf(seqNames("a", 10), daemon.WarmUpConcurrency, once(seqNames("d", 10)...))
+			h.wantOnceSomeOf(seqNames("a", 10), daemon.ProbeConcurrency, once(seqNames("d", 10)...))
 		})
 	})
 	// Resolve returns when its ctx ends, but the system lookup goes on
@@ -785,8 +785,8 @@ func TestWarmUpConcurrencyBoundAcrossConfigChanges(t *testing.T) {
 			h.reconfigureTo("b", "c", "d")
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			if g.most != daemon.WarmUpConcurrency {
-				t.Errorf("at most %d system lookups at one time, want %d", g.most, daemon.WarmUpConcurrency)
+			if g.most != daemon.ProbeConcurrency {
+				t.Errorf("at most %d system lookups at one time, want %d", g.most, daemon.ProbeConcurrency)
 			}
 		})
 	})
@@ -875,8 +875,8 @@ func TestHeldLookupsOfAStoppedWarmUpDelayNoReport(t *testing.T) {
 		if d := time.Since(t0); d != 0 {
 			t.Errorf("the calls took %v while the stopped warm-up held lookups, want no delay", d)
 		}
-		if n, _ := net.load(); n != daemon.WarmUpConcurrency {
-			t.Errorf("%d lookups in flight at the end of the measurement, want %d held", n, daemon.WarmUpConcurrency)
+		if n, _ := net.load(); n != daemon.ProbeConcurrency {
+			t.Errorf("%d lookups in flight at the end of the measurement, want %d held", n, daemon.ProbeConcurrency)
 		}
 	})
 }
@@ -885,7 +885,7 @@ func TestHeldLookupsOfAStoppedWarmUpDelayNoReport(t *testing.T) {
 // name is logged.
 func TestWarmUpLogsAndSkipsAFailedName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		names := append([]string{"bad.example"}, seqNames("ok", 2*daemon.WarmUpConcurrency)...)
+		names := append([]string{"bad.example"}, seqNames("ok", 2*daemon.ProbeConcurrency)...)
 		world := reconciletest.NewWorld()
 		cfgText := warmText(names...)
 		cfg := parse(t, cfgText)
@@ -944,7 +944,7 @@ func TestWarmUpWarnsNotForANameWithoutAnswer(t *testing.T) {
 				net.hook = tt.hook
 				h := startWarm(t, world, snapshotPath(t), cfgText, net)
 				defer h.stop()
-				time.Sleep(daemon.WarmUpTimeout)
+				time.Sleep(daemon.ProbeBudget)
 				synctest.Wait()
 				h.wantCounts(once("quiet.example"))
 				if n := h.log.warnings("quiet.example")["quiet.example"]; n != 0 {

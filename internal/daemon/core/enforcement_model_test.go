@@ -329,7 +329,7 @@ func (m *enfModel) answer(e Effect) (Event, error) {
 		}
 		m.probes = append(m.probes, e)
 	case AccountsOverdue, AccountLookupsFailed, HostsReadFailed, KernelHostsFailed, ReportPathFailed,
-		RepairPlanned, WatchFailing, ProbeFailing:
+		RepairPlanned, WatchFailing, ProbeFailing, WarmUp:
 	}
 	return nil, nil
 }

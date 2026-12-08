@@ -316,8 +316,8 @@ func (c Config) check() error {
 // the domain of each suffix destination. A name gets its lookup after a
 // probe proved the path of its domain, and once more after each later
 // pass that follows a new configuration, a resolver write, or another
-// resolver state. At most WarmUpConcurrency lookups are in work at one
-// time, outside the loop, and each one gets WarmUpTimeout. A failed
+// resolver state. At most ProbeConcurrency lookups are in work at one
+// time, outside the loop, and each one gets ProbeBudget. A failed
 // lookup is logged and skipped. The lookups stop when the state leaves
 // these two states or the configuration changes, and then start again
 // under the new state or configuration. The lookups that already
@@ -358,16 +358,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if !d.started.CompareAndSwap(false, true) {
 		return ErrAlreadyRunning
 	}
-	warm := newWarmUp(d.cfg.Lookup, d.cfg.Logger)
-	// The warm-up ends with ctx. Run waits for its lookups after done
-	// closes: a lookup can wait for its report, and that report then
-	// ends with ErrStopped.
-	defer warm.wait()
-	defer close(d.done)
-
 	l := newLoop(d.cfg, d.store, d.openBook, d.probe, &d.status, &d.view)
+	// The lookups of the warm-up end with ctx. Run waits for them after
+	// done closes: a lookup can wait for its report, and that report then
+	// ends with ErrStopped.
+	defer l.warm.wait()
 	// Each probe ends with ctx, and its result has room in the channel.
 	defer l.probing.Wait()
+	defer close(d.done)
+
 	// Before done closes, so that a new daemon can open the book. The
 	// reports stop first: a closed gate turns away each new report, and
 	// the exclusive section waits for each report that runs.
@@ -393,7 +392,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 			_ = l.converge(ctx, l.pending) //nolint:errcheck // the phase holds the outcome
 		}
 		l.armWake(wake)
-		warm.sync(ctx, l)
 		l.publish(ctx)
 		select {
 		case <-ctx.Done():

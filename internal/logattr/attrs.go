@@ -71,7 +71,7 @@ const (
 	// The time that a DNS report waited for the new gate after a convergence changed the enforcement during the report, in microseconds. The report then ran again under the new gate.
 	ReportWaitUS = "ifbound.report.wait_us"
 
-	// The round stopped before its end, because the configuration or the state changed. The lists hold only the names that were done.
+	// The lookups stopped before their end, because the configuration or the state changed. The lists hold only the names that were done.
 	WarmUpCancelled = "ifbound.warmup.cancelled"
 
 	// The names whose lookup gave no addresses in its time budget. This is normal for the domain of a suffix destination.
@@ -80,14 +80,8 @@ const (
 	// The names whose lookup failed after a good probe.
 	WarmUpFailed = "ifbound.warmup.failed"
 
-	// The number of names in the warm-up round.
+	// The number of names that the warm-up event covers.
 	WarmUpNameCount = "ifbound.warmup.name_count"
-
-	// The number of the warm-up round under the configuration. The first round is 1.
-	WarmUpRound = "ifbound.warmup.round"
-
-	// The names whose probe did not prove that their queries go to ifbound-dns. The warm-up tries them again in the next round.
-	WarmUpUnproven = "ifbound.warmup.unproven"
 
 	// The class of the failure. Each event that has it also has exception.message.
 	ErrorType = "error.type"

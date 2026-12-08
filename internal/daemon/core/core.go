@@ -141,7 +141,8 @@ func (Converge) isSync()   {}
 // whose time the event reaches fires first. Step asks for at most one
 // convergence for each event, and Converge is then the last effect. The
 // trigger of the event comes before the trigger of a timer. Each Step
-// starts the probes that are due.
+// starts the probes that are due, and the warm-up of each target that a
+// probe proved.
 func Step(s State, ev Event) (State, []Effect) {
 	wasOverdue := s.accounts.overdue(s.now)
 	if t := ev.at(); t.After(s.now) {
@@ -202,6 +203,7 @@ func Step(s State, ev Event) (State, []Effect) {
 		s.watch.failure = nil
 	}
 	s, out = s.startProbes(out)
+	s, out = s.startWarmUps(out)
 	if trigger = cmp.Or(trigger, timer); trigger != "" {
 		out = append(out, Converge{Trigger: trigger})
 	}

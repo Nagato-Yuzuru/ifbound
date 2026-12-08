@@ -39,12 +39,10 @@ OpenTelemetry semantic conventions do not define these attributes.
 | `ifbound.report.observe_us` | int | development | The time of the whole DNS report, in microseconds. It includes the wait for a convergence that holds the enforcement, and ifbound.report.wait_us. | `6900` |
 | `ifbound.report.result` | enum | development | The outcome of a DNS report from ifbound-dns. |  |
 | `ifbound.report.wait_us` | int | development | The time that a DNS report waited for the new gate after a convergence changed the enforcement during the report, in microseconds. The report then ran again under the new gate. | `80000` |
-| `ifbound.warmup.cancelled` | boolean | development | The round stopped before its end, because the configuration or the state changed. The lists hold only the names that were done. | `true` |
+| `ifbound.warmup.cancelled` | boolean | development | The lookups stopped before their end, because the configuration or the state changed. The lists hold only the names that were done. | `true` |
 | `ifbound.warmup.empty` | string[] | development | The names whose lookup gave no addresses in its time budget. This is normal for the domain of a suffix destination. | `["example.com"]` |
 | `ifbound.warmup.failed` | string[] | development | The names whose lookup failed after a good probe. | `["example.com"]` |
-| `ifbound.warmup.name_count` | int | development | The number of names in the warm-up round. | `4` |
-| `ifbound.warmup.round` | int | development | The number of the warm-up round under the configuration. The first round is 1. | `1` |
-| `ifbound.warmup.unproven` | string[] | development | The names whose probe did not prove that their queries go to ifbound-dns. The warm-up tries them again in the next round. | `["example.com"]` |
+| `ifbound.warmup.name_count` | int | development | The number of names that the warm-up event covers. | `4` |
 
 ### Values of `ifbound.converge.trigger`
 

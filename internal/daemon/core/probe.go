@@ -101,6 +101,9 @@ type probeTarget struct {
 	due time.Time
 	// wait is the retry wait after the last failed probe, or zero.
 	wait time.Duration
+	// warmed is the epoch of the last WarmUp of the target while the
+	// phase acks, or zero.
+	warmed uint64
 }
 
 // retarget makes the target set the apexes of the configuration and the
@@ -295,32 +298,90 @@ func probeProblems(s State) []reconcile.Problem {
 	return out
 }
 
-// Proven returns the current epoch when the last probe of the target
-// that covers name passed in it. That target is name, or the nearest one
-// above it. It reports false when name has no such target, when the last
-// probe of the target failed, and when no probe of the target ended in
-// the current epoch: a pass of an older epoch counts for the phase, but
-// it is no proof for a lookup. The shell starts the lookup of a warm-up
-// name once for each new epoch that Proven returns.
-func Proven(s State, name policy.Domain) (uint64, bool) {
-	best := -1
+// WarmUp asks the shell to resolve Names through the system resolver:
+// the warm-up names whose resolver path a probe proved. The reports of
+// the lookups learn the addresses before an application asks. It has no
+// result: a failed lookup is only logged.
+type WarmUp struct{ Names []policy.Domain }
+
+func (WarmUp) isEffect() {}
+func (WarmUp) isAsync()  {}
+
+// startWarmUps gives one WarmUp for each target whose probe passed in
+// the current epoch while the phase acks, once for each epoch: the
+// warm-up names that the target covers. A pass of an older epoch counts
+// for the phase, but it is no proof for a lookup. The backstop starts no
+// epoch, so its pass starts no lookup.
+//
+// The reports of the lookups need an ack. So a phase that does not ack
+// starts no lookup, and when the phase acks again, each target that
+// passed gets its WarmUp again: the reports of the earlier lookups were
+// possibly not acked.
+func (s State) startWarmUps(out []Effect) (State, []Effect) {
+	c, ok := s.Config().(Configured)
+	if !ok || len(s.probes.targets) == 0 {
+		return s, out
+	}
+	open := PhaseOf(s).Acks()
+	epoch := s.probes.epoch
+	var next []probeTarget
+	mark := func(i int, warmed uint64) {
+		if next == nil {
+			next = slices.Clone(s.probes.targets)
+		}
+		next[i].warmed = warmed
+	}
 	for i, t := range s.probes.targets {
-		if !covers(t.domain, name) {
+		if !open {
+			if t.warmed != 0 {
+				mark(i, 0)
+			}
 			continue
 		}
-		if best < 0 || len(t.domain.String()) > len(s.probes.targets[best].domain.String()) {
+		if !t.passedIn(epoch) || t.warmed == epoch {
+			continue
+		}
+		mark(i, epoch)
+		if names := coveredNames(s.probes.targets, i, WarmUpNames(c.Active.Config)); len(names) > 0 {
+			out = append(out, WarmUp{Names: names})
+		}
+	}
+	if next != nil {
+		s.probes.targets = next
+	}
+	return s, out
+}
+
+// passedIn reports whether the last probe of t passed, and started in
+// epoch.
+func (t probeTarget) passedIn(epoch uint64) bool {
+	last, passed := t.obs.Last()
+	_, failing := t.obs.Failing()
+	return passed && !failing && last.Value == epoch
+}
+
+// coveredNames returns the names that the target i covers.
+func coveredNames(targets []probeTarget, i int, names []policy.Domain) []policy.Domain {
+	var out []policy.Domain
+	for _, n := range names {
+		if coveringTarget(targets, n) == i {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// coveringTarget returns the index of the target that covers name: the
+// target that is name, or the nearest one above it. It returns -1 when
+// no target covers name.
+func coveringTarget(targets []probeTarget, name policy.Domain) int {
+	best := -1
+	for i, t := range targets {
+		if covers(t.domain, name) && (best < 0 || len(t.domain.String()) > len(targets[best].domain.String())) {
 			best = i
 		}
 	}
-	if best < 0 {
-		return 0, false
-	}
-	t := s.probes.targets[best]
-	if _, failing := t.obs.Failing(); failing {
-		return 0, false
-	}
-	last, ok := t.obs.Last()
-	return last.Value, ok && last.Value == s.probes.epoch
+	return best
 }
 
 // covers reports whether name is domain or a name below it.

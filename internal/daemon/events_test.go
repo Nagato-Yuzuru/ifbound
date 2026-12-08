@@ -335,31 +335,26 @@ func wantApplyEvent(t *testing.T, store func(string, []byte, int) (policy.Config
 	}
 }
 
-// Each warm-up round writes one event with its number and the count of
-// its names. A round holds the names that one probe proved, so each
-// apex of configV1 has its own round. The lookups of the harness find no
+// The lookups of each WarmUp write one event with the count of their
+// names. A WarmUp holds the names that one probe proved, so each apex of
+// configV1 has its own event. The lookups of the harness find no
 // address.
-func TestWarmUpRoundEvent(t *testing.T) {
+func TestWarmUpEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, configV1)
 		defer h.stop()
 		h.wantState(daemon.StateReady)
 
-		evs := h.logs.events("warm-up round")
+		evs := h.logs.events("warm-up")
 		if len(evs) != 3 {
-			t.Fatalf("warm-up round events = %d, want 3", len(evs))
+			t.Fatalf("warm-up events = %d, want 3", len(evs))
 		}
 		var empty []string
-		rounds := map[int64]bool{}
 		for _, ev := range evs {
 			wantAttrs(t, ev, map[string]any{logattr.WarmUpNameCount: 1})
-			rounds[ev.attrs[logattr.WarmUpRound].Int64()] = true
 			names, _ := ev.attrs[logattr.WarmUpEmpty].Any().([]string)
 			empty = append(empty, names...)
-			wantNoAttrs(t, ev, logattr.WarmUpCancelled, logattr.WarmUpUnproven, logattr.ErrorType)
-		}
-		if !rounds[1] || !rounds[2] || !rounds[3] {
-			t.Errorf("%s of the events = %v, want 1, 2, and 3", logattr.WarmUpRound, rounds)
+			wantNoAttrs(t, ev, logattr.WarmUpCancelled, logattr.ErrorType)
 		}
 		slices.Sort(empty)
 		if want := []string{"ads.example", "example.com", "example.net"}; !slices.Equal(empty, want) {
