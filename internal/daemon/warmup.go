@@ -19,12 +19,10 @@ const (
 	// ifbound-dns has 32 report slots: the warm-up leaves most of them to
 	// the applications.
 	WarmUpConcurrency = 4
-	// WarmUpTimeout is the budget of the probe of one warm-up name, and
-	// then the budget of its lookup. The probe budget is more than three
-	// times the longest apply time of a new resolver entry measured on
-	// macOS (1.55 s). The report of a lookup does not depend on the lookup
-	// budget: ifbound-dns reports with its own budget, also after the
-	// lookup returned. It does not follow the ack timeout.
+	// WarmUpTimeout is the budget of the lookup of one warm-up name. The
+	// report of a lookup does not depend on this budget: ifbound-dns
+	// reports with its own budget, also after the lookup returned. It
+	// does not follow the ack timeout.
 	WarmUpTimeout = 5 * time.Second
 )
 
@@ -248,7 +246,7 @@ func (w *warmUp) acquire(wctx context.Context) bool {
 // succeeded. It returns the outcome and its error. The lookup ends with
 // its budget or with ctx, not with wctx: see warmUp.slots.
 func (w *warmUp) warm(wctx, ctx context.Context, name policy.Domain, gen uint64) (warmOutcome, error) {
-	pctx, cancel := context.WithTimeout(wctx, WarmUpTimeout)
+	pctx, cancel := context.WithTimeout(wctx, ProbeBudget)
 	err := w.prove(pctx, name)
 	cancel()
 	if err != nil {

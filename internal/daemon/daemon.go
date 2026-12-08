@@ -288,8 +288,8 @@ func (c Config) check() error {
 // probe below the name must prove that its queries go to ifbound-dns. A
 // name whose probe fails gets another try after SelfHealInterval. At
 // most WarmUpConcurrency names are in work at one time, outside the
-// loop. The probe and the lookup of a name get WarmUpTimeout each. A
-// failed lookup is logged and skipped. The warm-up stops when the state
+// loop. The probe of a name gets ProbeBudget, and its lookup gets
+// WarmUpTimeout. A failed lookup is logged and skipped. The warm-up stops when the state
 // leaves these two states or the configuration changes, and then starts
 // again under the new state or configuration. Its lookups that already
 // started run to their end. Run returns after every lookup has returned.
