@@ -29,8 +29,8 @@ type AccountReader interface {
 // most one read at a time, so a lookup that hangs holds one goroutine
 // only, and the result always has room in accountResults: a read never
 // waits for the loop, also after Run returned.
-func (l *loop) readAccounts(ctx context.Context, e core.ReadAccounts) {
-	r, results := l.accountReader, l.accountResults
+func (sh *shell) readAccounts(ctx context.Context, e core.ReadAccounts) {
+	r, results := sh.accountReader, sh.accountResults
 	// Run does not wait for this goroutine. A lookup that still runs when
 	// Run returns goes on until the system call returns, and its result
 	// goes into the buffer of results, where nobody reads it.
@@ -58,7 +58,7 @@ func lookupAll(ctx context.Context, r AccountReader, e core.ReadAccounts) core.A
 
 // logLookupsFailed writes the event of the first read that fails after a
 // good one.
-func (l *loop) logLookupsFailed(ctx context.Context, e core.AccountLookupsFailed) {
+func (sh *shell) logLookupsFailed(ctx context.Context, e core.AccountLookupsFailed) {
 	attrs := []slog.Attr{
 		slog.String(logattr.ErrorType, logattr.ErrorTypeLookup),
 		slog.String(logattr.ExceptionMessage, e.Err.Error()),
@@ -69,5 +69,5 @@ func (l *loop) logLookupsFailed(ctx context.Context, e core.AccountLookupsFailed
 	if len(e.Groups) > 0 {
 		attrs = append(attrs, slog.Any(logattr.AccountGroups, e.Groups))
 	}
-	l.log.LogAttrs(ctx, slog.LevelWarn, "account lookups failed", attrs...)
+	sh.log.LogAttrs(ctx, slog.LevelWarn, "account lookups failed", attrs...)
 }

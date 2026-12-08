@@ -126,7 +126,8 @@ func (m *accountModel) step(ev Event) ([]ReadAccounts, error) {
 			converges++
 		case AccountsOverdue, AccountLookupsFailed, ReadHosts, ReadKernelHosts, HostsReadFailed, KernelHostsFailed,
 			OpenBook, AdoptBook, ExpireBook, PruneBook, ReportPathFailed, RepairPlanned, WatchFailing,
-			StartProbe, ProbeFailing, WarmUp:
+			StartProbe, ProbeFailing, WarmUp,
+			LoadConfig, CloseBook, PhaseChanged, StatesEnded, PassEnded, BookDamaged:
 		}
 	}
 	switch {

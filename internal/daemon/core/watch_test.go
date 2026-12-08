@@ -35,7 +35,7 @@ func repairOnce(t *testing.T, s State, at time.Time) (State, time.Duration, time
 		if !slices.Equal(got, []string{logattr.TriggerFirewallChanged}) {
 			t.Fatalf("change at %v with no wait: triggers = %v, want %s", at.Sub(t0), got, logattr.TriggerFirewallChanged)
 		}
-		return s, 0, at
+		return passed(s), 0, at
 	} else if len(got) != 0 {
 		t.Fatalf("change at %v with wait %v: triggers = %v, want none before the wait", at.Sub(t0), waits[0], got)
 	}
@@ -50,7 +50,7 @@ func repairOnce(t *testing.T, s State, at time.Time) (State, time.Duration, time
 	if got := triggers(effects); !slices.Equal(got, []string{logattr.TriggerFirewallChanged}) {
 		t.Fatalf("tick at the end of the wait: triggers = %v, want %s", got, logattr.TriggerFirewallChanged)
 	}
-	return s, waits[0], wake
+	return passed(s), waits[0], wake
 }
 
 // A firewall change soon after the last repair waits 1 s, and the wait
@@ -106,7 +106,7 @@ func TestFirewallChangeJoinsTheWaitingRepair(t *testing.T) {
 		t.Errorf("NextWake after a change during the wait = %v, want %v", again.Sub(t0), wake.Sub(t0))
 	}
 	s, _ = Step(s, Tick{At: wake})
-	if _, wait, _ := repairOnce(t, s, wake.Add(time.Second)); wait != 2*RepairBackoffMin {
+	if _, wait, _ := repairOnce(t, passed(s), wake.Add(time.Second)); wait != 2*RepairBackoffMin {
 		t.Errorf("wait after a joined change = %v, want %v", wait, 2*RepairBackoffMin)
 	}
 }

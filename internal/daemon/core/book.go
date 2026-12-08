@@ -83,14 +83,21 @@ type ExpireBook struct{ At time.Time }
 // result is a BookChanged.
 type PruneBook struct{ Keep []policy.Name }
 
-func (OpenBook) isEffect()   {}
-func (OpenBook) isSync()     {}
-func (AdoptBook) isEffect()  {}
-func (AdoptBook) isSync()    {}
-func (ExpireBook) isEffect() {}
-func (ExpireBook) isSync()   {}
-func (PruneBook) isEffect()  {}
-func (PruneBook) isSync()    {}
+// BookDamaged tells that the open found damage in the book: the leases
+// in the damaged places are lost, and the adoption keeps those that the
+// tables hold.
+type BookDamaged struct{ Err error }
+
+func (BookDamaged) isEffect() {}
+func (BookDamaged) isOut()    {}
+func (OpenBook) isEffect()    {}
+func (OpenBook) isSync()      {}
+func (AdoptBook) isEffect()   {}
+func (AdoptBook) isSync()     {}
+func (ExpireBook) isEffect()  {}
+func (ExpireBook) isSync()    {}
+func (PruneBook) isEffect()   {}
+func (PruneBook) isSync()     {}
 
 // BookOpened is the result of OpenBook. With a nil Err, the shell holds
 // the open book, and the other fields tell what the open found (see
@@ -208,6 +215,9 @@ func (s State) applyBookOpened(ev BookOpened, out []Effect) (State, []Effect) {
 	if ev.Err != nil {
 		return s.withBook(BookUnloadable{Err: fmt.Errorf("loading the address book: %w", ev.Err)}), out
 	}
+	if ev.Damage != nil {
+		out = append(out, BookDamaged{Err: ev.Damage})
+	}
 	hasConfigured := slices.ContainsFunc(c.Active.Config.Policies, func(p policy.Policy) bool { return ev.Facts.Counts[p.Name] > 0 })
 	if ev.Damage != nil || ev.Torn || ev.Fresh && !hasConfigured {
 		return s.withBook(BookAdopting{Damage: ev.Damage}), append(out, AdoptBook{Policies: c.Active.Config.Policies})
@@ -257,4 +267,16 @@ func bookProblem(b BookLoaded) (reconcile.Problem, bool) {
 	return reconcile.Problem{Text: fmt.Sprintf(
 		"the address book is damaged (places: %d); the kernel entries were adopted, and a lease outside them can be lost; first: %v",
 		len(places), places[0])}, true
+}
+
+// bookError returns the error that keeps the book from loading, or nil.
+func bookError(b Book) error {
+	switch b := b.(type) {
+	case BookUnloadable:
+		return b.Err
+	case BookAdopting:
+		return b.Err
+	case BookLoading, BookLoaded:
+	}
+	return nil
 }

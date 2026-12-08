@@ -88,9 +88,9 @@ func (d *Daemon) resolveProbeName(ctx context.Context, name string) {
 // and gives its result to the loop. The loop sets the time of the result
 // when it takes it. The probe ends with ctx, so Run waits for it only a
 // short time.
-func (l *loop) startProbe(ctx context.Context, e core.StartProbe) {
-	prove, results := l.prove, l.probeResults
-	l.probing.Go(func() {
+func (sh *shell) startProbe(ctx context.Context, e core.StartProbe) {
+	prove, results := sh.prove, sh.probeResults
+	sh.probing.Go(func() {
 		ctx, cancel := context.WithTimeout(ctx, ProbeBudget)
 		defer cancel()
 		results <- core.ProbeDone{ID: e.ID, Domain: e.Domain, Err: prove(ctx, e.Domain)}

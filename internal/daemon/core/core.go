@@ -55,6 +55,13 @@ type State struct {
 	probes  probes
 	watch   watch
 
+	pass pass
+	// phase is the phase of the last PhaseChanged, or nil before the
+	// first one.
+	phase *Phase
+	// stopped is true after Stopped.
+	stopped bool
+
 	// healAt is the time of the next self-heal, or zero for none.
 	healAt time.Time
 	// debounceAt is the time of the convergence for the interface
@@ -81,16 +88,8 @@ type Tick struct{ At time.Time }
 // convergence comes InterfaceDebounce after the first change that waits.
 type InterfacesChanged struct{ At time.Time }
 
-// PassStarted tells that the shell starts a convergence pass. Step
-// reads the host file first: adoption and the tables must know the host
-// addresses. While the book is not loaded, it then loads the book: it
-// opens the book when the shell does not hold it, and adopts again when
-// an adoption is still owed. The pass ends with Converged.
-type PassStarted struct{ At time.Time }
-
 func (e Tick) at() time.Time              { return e.At }
 func (e InterfacesChanged) at() time.Time { return e.At }
-func (e PassStarted) at() time.Time       { return e.At }
 
 // Effect is one output of Step. Each effect is in exactly one of the sub
 // sums SyncEffect, AsyncEffect, and OutEffect.
@@ -126,29 +125,26 @@ type OutEffect interface {
 	isOut()
 }
 
-// Converge asks for one convergence with a trigger, a value of
-// logattr.ConvergeTrigger. The shell does not start the pass in the
-// middle of the effects: it starts it after the current outside event,
-// so a pass never runs inside another pass. A pass covers each Converge
-// that came before its PassStarted drain ended.
-type Converge struct{ Trigger string }
-
-func (Converge) isEffect() {}
-func (Converge) isSync()   {}
-
 // Step returns the state and the effects that follow ev. A time in ev
 // that is older than the latest one does not move the time back. A timer
 // whose time the event reaches fires first. Step asks for at most one
 // convergence for each event, and Converge is then the last effect. The
 // trigger of the event comes before the trigger of a timer. Each Step
 // starts the probes that are due, and the warm-up of each target that a
-// probe proved.
+// probe proved. After Stopped, Step changes nothing.
 func Step(s State, ev Event) (State, []Effect) {
+	if s.stopped {
+		return s, nil
+	}
+	if _, ok := ev.(Stopped); ok {
+		// No timer fires: the daemon starts no work when it stops.
+		return s.stop()
+	}
 	wasOverdue := s.accounts.overdue(s.now)
 	if t := ev.at(); t.After(s.now) {
 		s.now = t
 	}
-	var out []Effect
+	var out, tail []Effect
 	var timer, trigger string
 	if !wasOverdue && s.accounts.overdue(s.now) {
 		out, timer = s.accountsOverdue(out), logattr.TriggerAccounts
@@ -162,13 +158,17 @@ func Step(s State, ev Event) (State, []Effect) {
 		if s.debounceAt.IsZero() {
 			s.debounceAt = s.now.Add(InterfaceDebounce)
 		}
+	case Started:
+		out = append(out, LoadConfig{})
+	case Stopped: // Step returned before this switch
 	case PassStarted:
+		s = s.startPass()
 		s, out = s.readHosts(out)
 		s, out = s.wantBook(out)
 	case ConfigRead:
 		s, out, trigger = s.applyConfig(ev, out)
 	case Converged:
-		s, out = s.applyConverged(ev, out)
+		s, out, tail = s.applyConverged(ev, out)
 	case ReportFailed:
 		s, out, trigger = s.applyReportFailed(ev, out)
 	case ReportSucceeded:
@@ -204,10 +204,9 @@ func Step(s State, ev Event) (State, []Effect) {
 	}
 	s, out = s.startProbes(out)
 	s, out = s.startWarmUps(out)
-	if trigger = cmp.Or(trigger, timer); trigger != "" {
-		out = append(out, Converge{Trigger: trigger})
-	}
-	return s, out
+	s, out = s.notePhase(out)
+	out = append(out, tail...)
+	return s.wantPass(cmp.Or(trigger, timer), out)
 }
 
 // fireTimers runs each timer whose time s.now reached: the self-heal,
@@ -245,8 +244,11 @@ func (s State) fireTimers(out []Effect) (State, []Effect, string) {
 }
 
 // NextWake returns the time at which the shell gives Step a Tick. It
-// reports false when nothing is due.
+// reports false when nothing is due, and after Stopped.
 func NextWake(s State) (time.Time, bool) {
+	if s.stopped {
+		return time.Time{}, false
+	}
 	var next time.Time
 	add := func(t time.Time) {
 		if !t.IsZero() && (next.IsZero() || t.Before(next)) {
