@@ -77,6 +77,9 @@ type shell struct {
 	// warm runs the lookups of the core.WarmUp effects.
 	warm *warmUp
 
+	// afterEffect is Daemon.afterEffect.
+	afterEffect func(core.Effect)
+
 	// asked holds each Apply from its core.ApplyAsked to its
 	// core.ApplyDone. nextApply is the ID of the last one.
 	asked     map[core.ApplyID]applyRequest

@@ -194,6 +194,9 @@ type Daemon struct {
 	store storeFunc
 	// openBook opens the address book. A test can replace it before Run.
 	openBook openBookFunc
+	// afterEffect, when a test sets it before Run, runs on the loop after
+	// each effect of core.Step.
+	afterEffect func(core.Effect)
 
 	// view is what a report reads of the loop. The loop publishes it.
 	view atomic.Pointer[reportView]
@@ -357,6 +360,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return ErrAlreadyRunning
 	}
 	sh := newShell(d.cfg, d.openBook, d.probe, &d.status, &d.view)
+	sh.afterEffect = d.afterEffect
 	// The lookups of the warm-up end with ctx. Run waits for them after
 	// done closes: a lookup can wait for its report, and that report then
 	// ends with ErrStopped.
@@ -463,7 +467,7 @@ func (d *Daemon) Apply(ctx context.Context, data []byte) (Status, error) {
 // apply gives one Apply with the store call to the loop, and waits for
 // its result. Its error is that of Apply for an Apply that did not
 // start. The loop replies to each request that it takes before it takes
-// the next event, so the wait ends also when Run returns.
+// the next event, so the reply is ready when Run returns.
 func (d *Daemon) apply(ctx context.Context, store func() (policy.Config, configstore.Digest, error)) (applyResult, error) {
 	// The select below takes a ready case at random: without this
 	// check, a context that already ended could still start the Apply.
@@ -478,7 +482,20 @@ func (d *Daemon) apply(ctx context.Context, store func() (policy.Config, configs
 	case <-d.done:
 		return applyResult{}, ErrStopped
 	}
-	return <-req.reply, nil
+	select {
+	case r := <-req.reply:
+		return r, nil
+	case <-d.done:
+		// Run replied before it returned, unless a test cut the loop in
+		// the middle of the Apply. The reply can also be ready together
+		// with done.
+		select {
+		case r := <-req.reply:
+			return r, nil
+		default:
+			return applyResult{}, ErrStopped
+		}
+	}
 }
 
 // Status returns a copy of the daemon state that the loop published

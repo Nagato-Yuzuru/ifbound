@@ -95,6 +95,9 @@ func (sh *shell) step(ctx context.Context, ev core.Event) {
 		default:
 			panic(fmt.Sprintf("daemon: unknown effect %T", e))
 		}
+		if sh.afterEffect != nil {
+			sh.afterEffect(e)
+		}
 	}
 }
 

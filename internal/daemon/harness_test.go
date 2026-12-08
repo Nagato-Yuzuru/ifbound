@@ -128,6 +128,8 @@ type harnessSpec struct {
 	// onLog, when not nil, gets each log event of the daemon on the
 	// goroutine that logs it.
 	onLog func(event)
+	// run, when not nil, runs the daemon in place of Daemon.Run.
+	run func(*daemon.Daemon, context.Context) error
 }
 
 // newSpec returns a spec on a new World, with cfgText as the stored
@@ -229,7 +231,11 @@ func launchHook(t *testing.T, s harnessSpec, hook func(*daemon.Daemon)) *harness
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- d.Run(ctx) }()
+	run := (*daemon.Daemon).Run
+	if s.run != nil {
+		run = s.run
+	}
+	go func() { done <- run(d, ctx) }()
 	synctest.Wait()
 	// A test that restarts the daemon can stop the first one also in a
 	// deferred call: the second call does nothing.
