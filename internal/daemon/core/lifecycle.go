@@ -13,7 +13,7 @@ var ErrStopped = errors.New("daemon: stopped")
 type Started struct{ At time.Time }
 
 // Stopped is the last event of a daemon. Step closes the gate with
-// ErrStopped and closes the book. Each later event changes nothing and
+// ErrStopped, ends each Apply that waits, and closes the book. Each later event changes nothing and
 // gives no effect. The phase stays: the enforcement stays in place while
 // the daemon is down.
 type Stopped struct{ At time.Time }
@@ -36,8 +36,8 @@ func (CloseBook) isSync()    {}
 
 // stop makes s the state of a stopped daemon.
 func (s State) stop() (State, []Effect) {
-	var out []Effect
 	s.stopped = true
+	s, out := s.stopApplies(nil)
 	if c, ok := s.Config().(Configured); ok {
 		switch c.Book.(type) {
 		case BookAdopting, BookLoaded:

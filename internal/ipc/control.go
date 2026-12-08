@@ -63,7 +63,10 @@ type ControlHandler interface {
 	StatusHandler
 	// Apply validates and stores cfg, then reconfigures. A refused cfg
 	// changes nothing. ctx ends before the client stops waiting, with time
-	// left for the reply. Apply must not store cfg after ctx ends.
+	// left for the reply. ctx decides only whether Apply starts: Apply
+	// must not start after ctx ends. An Apply that started runs to its
+	// end, also after ctx ends. Its reply can then come too late for the
+	// client, which gets ErrNoReply and reads the result from Status.
 	Apply(ctx context.Context, cfg []byte) (StatusReport, error)
 }
 

@@ -147,7 +147,9 @@ func (s State) applyConverged(ev Converged, out []Effect) (State, []Effect, []Ef
 	if ev.Report.Installed != "" && loaded {
 		out = append(out, PruneBook{Keep: policyNames(c.Active.Config.Policies)})
 	}
-	return s.endPass(ev, c.Book, out)
+	s, out, tail := s.endPass(ev, c.Book, out)
+	s, tail = s.endApplies(tail)
+	return s, out, tail
 }
 
 func policyNames(policies []policy.Policy) []policy.Name {

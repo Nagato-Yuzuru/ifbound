@@ -11,11 +11,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/Nagato-Yuzuru/ifbound/internal/configstore"
 	"github.com/Nagato-Yuzuru/ifbound/internal/daemon"
@@ -280,47 +277,40 @@ func launchWithStore(t *testing.T, s harnessSpec, store func(string, []byte, int
 	return launchHook(t, s, func(d *daemon.Daemon) { d.SetStore(store) })
 }
 
-// endsAtCheck is a context that ends at its first Err call. The send to
-// the loop does not call Err, so the loop takes the request with a live
-// context, and the context ends at the check of Apply before the store.
-type endsAtCheck struct {
-	once    sync.Once
-	done    chan struct{}
-	checked atomic.Bool
-}
-
-func newEndsAtCheck() *endsAtCheck { return &endsAtCheck{done: make(chan struct{})} }
-
-func (*endsAtCheck) Deadline() (time.Time, bool) { return time.Time{}, false }
-func (*endsAtCheck) Value(any) any               { return nil }
-func (c *endsAtCheck) Done() <-chan struct{}     { return c.done }
-
-func (c *endsAtCheck) Err() error {
-	c.once.Do(func() { close(c.done) })
-	c.checked.Store(true)
-	return context.Canceled
-}
-
-func TestApplyDoesNotStoreAfterItsContextEnds(t *testing.T) {
+// The client of an Apply does not decide the commit. A context that ends
+// during the store, as the deadline of a client does, stops nothing: the
+// store ends, the configuration applies, Apply returns its status, and
+// Status shows its digest.
+func TestApplyFinishesAfterItsContextEndsDuringTheStore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t, configV1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		h := launchWithStore(t, newSpec(t, configV1), func(path string, data []byte, gid int) (policy.Config, configstore.Digest, error) {
+			cancel() // the client gives up while the store runs
+			return configstore.Store(path, data, gid)
+		})
+		defer h.stop()
 		h.wantState(daemon.StateReady)
-		before := platformOf(h.world)
-		ctx := newEndsAtCheck()
 
-		if _, err := h.d.Apply(ctx, []byte(configV2)); !errors.Is(err, context.Canceled) {
-			t.Fatalf("Apply = %v, want context.Canceled", err)
+		st, err := h.d.Apply(ctx, []byte(configV2))
+		if err != nil {
+			t.Fatalf("Apply whose context ended during the store = %v, want the result of the Apply", err)
 		}
-		if !ctx.checked.Load() {
-			t.Fatal("the loop did not check the context of Apply")
+		if ctx.Err() == nil {
+			t.Fatal("the store did not end the context of Apply")
 		}
-		h = h.wantUnchanged(before, "ended context")
-		h.stop()
+		wantApplied(t, st, configV2)
+		if h.storedText() != configV2 || !h.references("mail") {
+			t.Errorf("the Apply did not finish: referenced %v", h.world.Referenced())
+		}
+		if got := h.status().Config; got != digestOf(configV2) {
+			t.Errorf("Status.Config = %v, want the digest of configV2", got)
+		}
 	})
 }
 
-// A context that ended before the call races the request in call. Each
-// side of the race must store nothing.
+// An Apply whose context ended before the call does not start: it stores
+// nothing, and it writes no apply event.
 func TestApplyWithAnEndedContextNeverStores(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t, configV1)
@@ -338,6 +328,9 @@ func TestApplyWithAnEndedContextNeverStores(t *testing.T) {
 			}
 		}
 		h.wantPlatform(before, "after the Apply calls with an ended context")
+		if evs := h.logs.events("apply"); len(evs) != 0 {
+			t.Errorf("apply events = %d, want none for an Apply that did not start", len(evs))
+		}
 		if st := h.status(); st.Config != digestOf(configV1) {
 			t.Errorf("Config = %v, want the digest of configV1", st.Config)
 		}

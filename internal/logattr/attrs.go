@@ -182,9 +182,6 @@ const (
 	// A write of the address book failed. A DNS report with a new address gets no ack until a write succeeds. Check the disk and the free space.
 	ErrorTypeAddressBook = "address_book"
 
-	// The caller ended before the work started. Nothing changed. No action is needed.
-	ErrorTypeCanceled = "canceled"
-
 	// The stored configuration file cannot be read or written. Check the file, its directory, their owners and modes, and the free space.
 	ErrorTypeConfigFile = "config_file"
 
@@ -226,4 +223,7 @@ const (
 
 	// A socket operation failed: accept, peer credentials, read, write, or the removal of the socket file.
 	ErrorTypeSocket = "socket"
+
+	// The daemon stopped after it stored the new configuration and before the convergence for it ended. The stored file holds the configuration, and the next start loads it. No action is needed.
+	ErrorTypeStopped = "stopped"
 )

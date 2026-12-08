@@ -62,6 +62,7 @@ import (
 	"github.com/Nagato-Yuzuru/ifbound/internal/configstore"
 	"github.com/Nagato-Yuzuru/ifbound/internal/daemon/core"
 	"github.com/Nagato-Yuzuru/ifbound/internal/ipc"
+	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
 	"github.com/Nagato-Yuzuru/ifbound/internal/reconcile"
 )
 
@@ -154,9 +155,6 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// request runs on the loop goroutine with the loop context.
-type request func(ctx context.Context, sh *shell)
-
 // Daemon is the ifboundd core. Create it with New and start it with Run.
 // Its methods are safe for concurrent use. It implements ipc.Handler and
 // ipc.ProbeHandler.
@@ -184,10 +182,11 @@ type request func(ctx context.Context, sh *shell)
 // the firewall reads the Backend again after its Load, so
 // acknowledgements start again with that convergence.
 type Daemon struct {
-	cfg      Config
-	requests chan request
-	done     chan struct{}
-	started  atomic.Bool
+	cfg Config
+	// applies carries each Apply to the loop.
+	applies chan applyRequest
+	done    chan struct{}
+	started atomic.Bool
 	// status is the Status that the loop published last. The loop
 	// publishes after each drain, so Status never waits for the loop.
 	status atomic.Pointer[Status]
@@ -222,7 +221,7 @@ func New(cfg Config) *Daemon {
 		cfg:      cfg,
 		store:    configstore.Store,
 		openBook: openStore,
-		requests: make(chan request),
+		applies:  make(chan applyRequest),
 		done:     make(chan struct{}),
 		probes:   make(map[string]*probeWait),
 		reports:  newReportCell(),
@@ -357,7 +356,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if !d.started.CompareAndSwap(false, true) {
 		return ErrAlreadyRunning
 	}
-	sh := newShell(d.cfg, d.store, d.openBook, d.probe, &d.status, &d.view)
+	sh := newShell(d.cfg, d.openBook, d.probe, &d.status, &d.view)
 	// The lookups of the warm-up end with ctx. Run waits for them after
 	// done closes: a lookup can wait for its report, and that report then
 	// ends with ErrStopped.
@@ -390,8 +389,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 			watching.Wait()
 			sh.drive(ctx, core.Stopped{At: time.Now()})
 			return nil
-		case req := <-d.requests:
-			req(ctx, sh)
+		case req := <-d.applies:
+			sh.ask(ctx, req)
 		case <-d.reports.ready:
 			for _, ev := range d.reports.drain() {
 				sh.drive(ctx, ev)
@@ -432,35 +431,62 @@ func (d *Daemon) Run(ctx context.Context) error {
 // policy.Config.CheckUpstreams, and a failed store change nothing: not
 // the stored file, not the running configuration. The error then comes
 // from configstore.Store, and an invalid data wraps a
-// *policy.FieldError. Apply does not start the store after ctx ends: the
-// error then wraps ctx.Err(). See call for ErrStopped. An error that
-// wraps configstore.ErrNotDurable comes with the status of the applied
-// configuration: the new file is in place, but a crash can bring back
-// the old one.
+// *policy.FieldError. An error that wraps configstore.ErrNotDurable
+// comes with the status of the applied configuration: the new file is
+// in place, but a crash can bring back the old one.
 //
-// The store runs on the loop, so reports wait for it. This serializes
-// each Apply with the configuration that runs.
+// ctx decides only whether the Apply starts. Its error is ctx.Err() when
+// ctx ended before the call, or ends before the loop takes the request,
+// and ErrStopped when Run has returned: the Apply then did not start,
+// and nothing changed. Once the loop takes the request, the Apply runs
+// to its end and Apply waits for the result, also after ctx ends: no
+// check of ctx can sit between the last write of the store and its
+// rename, so a later check would only make smaller the window in which
+// a client that gave up still gets its configuration applied. The wait
+// is bounded: the store and the platform calls of the convergence
+// finish in bounded time. A caller that cannot wait reads
+// Status.Config to learn the outcome.
+//
+// The store and the convergence run on the loop, one Apply at a time.
+// The reports do not wait for the store: they run on the goroutine of
+// their caller.
 func (d *Daemon) Apply(ctx context.Context, data []byte) (Status, error) {
-	type result struct {
-		st  Status
-		err error
-	}
-	r, cerr := call(ctx, d, func(loopCtx context.Context, sh *shell) result {
-		st, err := sh.apply(loopCtx, ctx, data)
-		return result{st, err}
+	r, err := d.apply(ctx, func() (policy.Config, configstore.Digest, error) {
+		return d.store(d.cfg.ConfigPath, data, d.cfg.ConfigGID)
 	})
-	if cerr != nil {
-		return Status{}, cerr
+	if err != nil {
+		return Status{}, err
 	}
 	return r.st, r.err
 }
 
+// apply gives one Apply with the store call to the loop, and waits for
+// its result. Its error is that of Apply for an Apply that did not
+// start. The loop replies to each request that it takes before it takes
+// the next event, so the wait ends also when Run returns.
+func (d *Daemon) apply(ctx context.Context, store func() (policy.Config, configstore.Digest, error)) (applyResult, error) {
+	// The select below takes a ready case at random: without this
+	// check, a context that already ended could still start the Apply.
+	if err := ctx.Err(); err != nil {
+		return applyResult{}, err
+	}
+	req := applyRequest{store: store, reply: make(chan applyResult, 1)}
+	select {
+	case d.applies <- req:
+	case <-ctx.Done():
+		return applyResult{}, ctx.Err()
+	case <-d.done:
+		return applyResult{}, ErrStopped
+	}
+	return <-req.reply, nil
+}
+
 // Status returns a copy of the daemon state that the loop published
 // last. It does not wait for the loop, so it answers also during a slow
-// convergence. The copy is never older than the last request that
-// returned, and than the last loop pass that ended. A report is no
-// request: its failure shows in the copy once the loop takes it, before
-// the convergence that the failure asks for. Before Run starts,
+// convergence. The copy is never older than the last Apply that
+// returned, and than the last loop pass that ended. The failure of a
+// report shows in the copy once the loop takes it, before the
+// convergence that the failure asks for. Before Run starts,
 // it is the status of StateStarting. It returns ErrStopped when Run has
 // returned. ctx is not used: Status does not block.
 func (d *Daemon) Status(context.Context) (Status, error) {
@@ -473,32 +499,4 @@ func (d *Daemon) Status(context.Context) (Status, error) {
 	st.Reasons = slices.Clone(st.Reasons)
 	st.Warnings = slices.Clone(st.Warnings)
 	return st, nil
-}
-
-// call runs f on the loop goroutine and returns its result. The loop
-// publishes its status before the reply, so a Status call after call
-// returns sees the effect of f. A report is no request: its outcome
-// reaches Status when the loop takes it, after Observe returned. Its
-// error is
-// ctx.Err() when ctx ends before the loop takes the request, and
-// ErrStopped when Run has returned; f then did not run. Once the loop
-// takes the request, call waits for the result and ignores ctx, so the
-// caller always learns the outcome of what ran. The wait is bounded: the
-// platform calls that f makes finish in bounded time.
-func call[R any](ctx context.Context, d *Daemon, f func(context.Context, *shell) R) (R, error) {
-	reply := make(chan R, 1)
-	req := func(loopCtx context.Context, sh *shell) {
-		r := f(loopCtx, sh)
-		sh.publish()
-		reply <- r
-	}
-	var zero R
-	select {
-	case d.requests <- req:
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case <-d.done:
-		return zero, ErrStopped
-	}
-	return <-reply, nil
 }
