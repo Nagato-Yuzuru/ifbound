@@ -48,7 +48,9 @@ func (sh shell) answer(s State, e SyncEffect) Event {
 		return BookExpired{At: now, Facts: oneAddr}
 	case PruneBook:
 		return BookChanged{At: now, Facts: oneAddr}
-	case Converge:
+	case Converge, LoadConfig, CloseBook:
+		// The tests give the events of a pass, of the start, and of the
+		// stop themselves.
 		return nil
 	default:
 		return nil
@@ -81,6 +83,12 @@ func (sh shell) pass(s State, at time.Time, rep reconcile.Report, err error) Sta
 	return s
 }
 
+// passed runs the pass of the Converge that waits in s, at the time of
+// s, with the ruleset r1 installed.
+func passed(s State) State {
+	return shell{}.pass(s, s.now, reconcile.Report{Installed: "r1"}, nil)
+}
+
 var errLoad = errors.New("load failed")
 
 // ready returns a state with the configuration of scoped(alice), the
@@ -93,7 +101,8 @@ func ready(t *testing.T, sh shell) State {
 	s = passProbes(s)
 	r := readOf(t, effects)
 	s, _ = sh.drain(s, AccountsRead{At: t0, ID: r.ID, Users: map[string]Lookup{"alice": {ID: 501, Found: true}}})
-	return s
+	// The pass that applies the accounts.
+	return sh.pass(s, t0, reconcile.Report{Installed: "r1"}, nil)
 }
 
 func readOf(t *testing.T, effects []Effect) ReadAccounts {
@@ -238,6 +247,8 @@ func checkPhase(t *testing.T, s State, want Lifecycle, reason string) {
 
 // A good configuration read asks for a convergence in each book state,
 // with the trigger start only for the stored configuration at start.
+// While a Converge waits for its pass, the read asks for no second one:
+// the first trigger stays.
 func TestConfigReadConvergesInEachBookState(t *testing.T) {
 	cfg := ConfigRead{At: t0, Config: scoped(nil, nil)}
 	unloadable := shell{open: func(OpenBook) BookOpened { return BookOpened{At: t0, Err: errLoad} }}
@@ -247,16 +258,23 @@ func TestConfigReadConvergesInEachBookState(t *testing.T) {
 		name    string
 		s       State
 		trigger string
+		waits   bool
 	}{
-		{"at start", State{}, logattr.TriggerStart},
-		{"after a failed load at start", failed, logattr.TriggerConfig},
-		{"book loading", loading, logattr.TriggerConfig},
-		{"book unloadable", unloadable.pass(loading, t0, reconcile.Report{}, nil), logattr.TriggerConfig},
-		{"book loaded", shell{}.pass(loading, t0, reconcile.Report{Installed: "r1"}, nil), logattr.TriggerConfig},
+		{"at start", State{}, logattr.TriggerStart, false},
+		{"after a failed load at start", failed, logattr.TriggerConfig, false},
+		{"book loading, a Converge waits", loading, logattr.TriggerStart, true},
+		{"book unloadable", unloadable.pass(loading, t0, reconcile.Report{}, nil), logattr.TriggerConfig, false},
+		{"book loaded", shell{}.pass(loading, t0, reconcile.Report{Installed: "r1"}, nil), logattr.TriggerConfig, false},
 	} {
-		_, effects := Step(c.s, cfg)
-		if got := effects[len(effects)-1]; got != (Converge{Trigger: c.trigger}) {
-			t.Errorf("%s: last effect %v, want Converge %q", c.name, got, c.trigger)
+		s, effects := Step(c.s, cfg)
+		if s.pass.want != c.trigger {
+			t.Errorf("%s: the state wants a pass with %q, want %q", c.name, s.pass.want, c.trigger)
+		}
+		if got := countOf[Converge](effects); c.waits == (got > 0) {
+			t.Errorf("%s: %d Converge in %v, want one exactly when no Converge waits", c.name, got, effects)
+		}
+		if !c.waits && effects[len(effects)-1] != (Converge{Trigger: c.trigger}) {
+			t.Errorf("%s: last effect %v, want Converge %q", c.name, effects[len(effects)-1], c.trigger)
 		}
 	}
 }
@@ -280,6 +298,7 @@ func TestTimers(t *testing.T) {
 	if effects[len(effects)-1] != (Converge{Trigger: logattr.TriggerSelfHeal}) {
 		t.Errorf("late self-heal gave %v, want Converge self_heal", effects)
 	}
+	s = passed(s)
 	wantWake(at(3 * SelfHealInterval))
 
 	s, _ = Step(s, InterfacesChanged{At: at(11 * time.Second)})
@@ -289,6 +308,7 @@ func TestTimers(t *testing.T) {
 	if len(effects) != 1 || effects[0] != (Converge{Trigger: logattr.TriggerInterfaces}) {
 		t.Errorf("debounce gave %v, want one Converge interfaces", effects)
 	}
+	s = passed(s)
 	wantWake(at(3 * SelfHealInterval))
 
 	s, _ = Step(s, BookChanged{At: at(12 * time.Second), Facts: addrstore.BookFacts{NextExpiry: at(13 * time.Second)}})

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -12,147 +11,217 @@ import (
 	"github.com/Nagato-Yuzuru/ifbound/internal/reconcile"
 )
 
-// drive gives ev to core.Step and runs the effects that it returns, in
+// drive gives the outside event ev to core, runs the whole drain of it
+// (see step), and then publishes the status. So Status is never older
+// than the last drain that ended, and it tells the cause of a pass,
+// such as a new configuration or a report failure, while the pass runs.
+func (sh *shell) drive(ctx context.Context, ev core.Event) {
+	sh.step(ctx, ev)
+	sh.publish()
+}
+
+// step gives ev to core.Step and runs the effects that it returns, in
 // their order. A sync effect runs on the loop, and runSync gives its
-// result to drive at once, before the next effect runs. So a sync chain
-// ends before drive returns: a pass reads the host values and the book
-// state right after its drive. A Converge does not run a pass here:
-// runSync records it, and Run starts the pass after the current request
-// or event. So a pass never runs inside another pass, and the place of
-// Converge in the list does not change what the pass sees. After each
-// Step, the gate is the one of the new state.
+// result to step at once, before the next effect runs. So a sync chain
+// ends before step returns. A Converge does not run its pass here:
+// runSync keeps it, and Run starts the pass after the drain. So a pass
+// never runs inside another pass, and Run takes an event between two
+// passes. After each Step, the gate is the one of the new state.
 //
 // Each case gives the effect to the function of its sub sum, so the
 // compiler checks the sub sum of each effect. gochecksumtype does not
 // take a sub sum as a case, so the switch names each effect.
-func (l *loop) drive(ctx context.Context, ev core.Event) {
+func (sh *shell) step(ctx context.Context, ev core.Event) {
 	var effects []core.Effect
-	l.core, effects = core.Step(l.core, ev)
-	l.gate = core.GateOf(l.core)
-	_, open := l.gate.State.(core.Open)
-	l.warm.keep(open, core.ProbeEpoch(l.core))
-	l.publishView()
+	sh.core, effects = core.Step(sh.core, ev)
+	sh.gate = core.GateOf(sh.core)
+	_, open := sh.gate.State.(core.Open)
+	sh.warm.keep(open, core.ProbeEpoch(sh.core))
+	sh.publishView()
 	for _, e := range effects {
 		switch e := e.(type) {
 		case core.Converge:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
+		case core.LoadConfig:
+			sh.runSync(ctx, e)
 		case core.ReadHosts:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
 		case core.ReadKernelHosts:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
 		case core.OpenBook:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
 		case core.AdoptBook:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
 		case core.ExpireBook:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
 		case core.PruneBook:
-			l.runSync(ctx, e)
+			sh.runSync(ctx, e)
+		case core.CloseBook:
+			sh.runSync(ctx, e)
 		case core.ReadAccounts:
-			l.runAsync(ctx, e)
+			sh.runAsync(ctx, e)
 		case core.StartProbe:
-			l.runAsync(ctx, e)
+			sh.runAsync(ctx, e)
 		case core.WarmUp:
-			l.runAsync(ctx, e)
+			sh.runAsync(ctx, e)
+		case core.PhaseChanged:
+			sh.emit(ctx, e)
+		case core.StatesEnded:
+			sh.emit(ctx, e)
+		case core.PassEnded:
+			sh.emit(ctx, e)
+		case core.BookDamaged:
+			sh.emit(ctx, e)
 		case core.ProbeFailing:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.AccountsOverdue:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.AccountLookupsFailed:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.HostsReadFailed:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.KernelHostsFailed:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.ReportPathFailed:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.RepairPlanned:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		case core.WatchFailing:
-			l.emit(ctx, e)
+			sh.emit(ctx, e)
 		default:
 			panic(fmt.Sprintf("daemon: unknown effect %T", e))
 		}
 	}
 }
 
-// runSync runs e, and gives its result, if it has one, to drive.
-func (l *loop) runSync(ctx context.Context, e core.SyncEffect) {
+// runSync runs e, and gives its result, if it has one, to step.
+func (sh *shell) runSync(ctx context.Context, e core.SyncEffect) {
 	var res core.Event
 	switch e := e.(type) {
 	case core.Converge:
-		l.pending = cmp.Or(l.pending, e.Trigger)
+		sh.passDue = true
 		return
+	case core.LoadConfig:
+		res = sh.loadConfig()
 	case core.ReadHosts:
-		res = l.readHosts(ctx, e)
+		res = sh.readHosts(ctx, e)
 	case core.ReadKernelHosts:
-		res = l.readKernelHosts(ctx, e)
+		res = sh.readKernelHosts(ctx, e)
 	case core.OpenBook:
-		res = l.openBookNow(ctx, e)
+		res = sh.openBookNow(e)
 	case core.AdoptBook:
-		res = l.adoptBook(ctx, e)
+		res = sh.adoptBook(ctx, e)
 	case core.ExpireBook:
-		res = l.expireBook(ctx, e)
+		res = sh.expireBook(ctx, e)
 	case core.PruneBook:
-		res = l.pruneBook(ctx, e)
+		res = sh.pruneBook(ctx, e)
+	case core.CloseBook:
+		sh.closeBook()
+		return
 	default:
 		panic(fmt.Sprintf("daemon: unknown sync effect %T", e))
 	}
-	l.drive(ctx, res)
+	sh.step(ctx, res)
 }
 
-func (l *loop) runAsync(ctx context.Context, e core.AsyncEffect) {
+func (sh *shell) runAsync(ctx context.Context, e core.AsyncEffect) {
 	switch e := e.(type) {
 	case core.ReadAccounts:
-		l.readAccounts(ctx, e)
+		sh.readAccounts(ctx, e)
 	case core.StartProbe:
-		l.startProbe(ctx, e)
+		sh.startProbe(ctx, e)
 	case core.WarmUp:
-		l.warm.start(ctx, core.ProbeEpoch(l.core), e)
+		sh.warm.start(ctx, core.ProbeEpoch(sh.core), e)
 	default:
 		panic(fmt.Sprintf("daemon: unknown async effect %T", e))
 	}
 }
 
-func (l *loop) emit(ctx context.Context, e core.OutEffect) {
+// emit writes the log event of e.
+func (sh *shell) emit(ctx context.Context, e core.OutEffect) {
 	switch e := e.(type) {
+	case core.PhaseChanged:
+		level := slog.LevelWarn
+		if e.Phase.Lifecycle == StateReady {
+			level = slog.LevelInfo
+		}
+		sh.log.LogAttrs(ctx, level, "state changed",
+			slog.String(logattr.EnforcementState, e.Phase.Lifecycle.String()), slog.Any(logattr.EnforcementReasons, e.Phase.Reasons))
+	case core.StatesEnded:
+		// An end of states cannot be undone, so the event is info.
+		names := make([]string, len(e.Policies))
+		for i, p := range e.Policies {
+			names[i] = string(p)
+		}
+		sh.log.LogAttrs(ctx, slog.LevelInfo, "pf states ended",
+			slog.String(logattr.StatesCause, e.Cause), slog.Any(logattr.PolicyNames, names))
+	case core.PassEnded:
+		sh.logPass(ctx, e)
+	case core.BookDamaged:
+		sh.log.WarnContext(ctx, "address book damaged",
+			slog.String(logattr.ErrorType, logattr.ErrorTypeSnapshot), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	case core.AccountsOverdue:
-		l.log.WarnContext(ctx, "account read takes longer than its budget")
+		sh.log.WarnContext(ctx, "account read takes longer than its budget")
 	case core.AccountLookupsFailed:
-		l.logLookupsFailed(ctx, e)
+		sh.logLookupsFailed(ctx, e)
 	case core.HostsReadFailed:
-		l.log.WarnContext(ctx, "host file read failed",
+		sh.log.WarnContext(ctx, "host file read failed",
 			slog.String(logattr.ErrorType, logattr.ErrorTypeHostsRead), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	case core.KernelHostsFailed:
-		l.log.WarnContext(ctx, "reading the kernel entries for the host file failed",
+		sh.log.WarnContext(ctx, "reading the kernel entries for the host file failed",
 			slog.String(logattr.ErrorType, logattr.ErrorTypePlatform), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	case core.ReportPathFailed:
 		errType := logattr.ErrorTypePlatform
 		if e.Step == reconcile.StepCommit {
 			errType = logattr.ErrorTypeAddressBook
 		}
-		l.log.WarnContext(ctx, "DNS report got no ack",
+		sh.log.WarnContext(ctx, "DNS report got no ack",
 			slog.String(logattr.ErrorType, errType), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	case core.RepairPlanned:
 		// The Digest does not tell which part of the firewall changed, so
 		// the event does not tell it either. The convergence reads it.
-		l.log.LogAttrs(ctx, slog.LevelInfo, "firewall changed outside ifbound",
+		sh.log.LogAttrs(ctx, slog.LevelInfo, "firewall changed outside ifbound",
 			slog.Int64(logattr.BackoffMS, e.Wait.Milliseconds()))
 	case core.WatchFailing:
-		l.log.WarnContext(ctx, "watch of the firewall failed",
+		sh.log.WarnContext(ctx, "watch of the firewall failed",
 			slog.String(logattr.ErrorType, logattr.ErrorTypePlatform), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	case core.ProbeFailing:
-		l.log.WarnContext(ctx, "probe failed", slog.String(logattr.ProbeDomain, e.Domain.String()),
+		sh.log.WarnContext(ctx, "probe failed", slog.String(logattr.ProbeDomain, e.Domain.String()),
 			slog.String(logattr.ErrorType, logattr.ErrorTypeProbe), slog.String(logattr.ExceptionMessage, e.Err.Error()))
 	default:
 		panic(fmt.Sprintf("daemon: unknown out effect %T", e))
 	}
 }
 
+// logPass writes the event of one convergence pass. A failure is a
+// warning when it starts or changes, and debug while the same failure
+// repeats: the self-heal starts one pass every SelfHealInterval, and the
+// state changed event shows the recovery. A pass that wrote to the
+// platform is info, and a pass that found nothing to do is debug.
+func (sh *shell) logPass(ctx context.Context, e core.PassEnded) {
+	attrs := []slog.Attr{
+		slog.String(logattr.ConvergeTrigger, e.Trigger),
+		slog.Int(logattr.ConvergeWrites, e.Writes),
+		slog.Int64(logattr.ConvergeDurationMS, e.Took.Milliseconds()),
+		slog.String(logattr.EnforcementState, core.PhaseOf(sh.core).Lifecycle.String()),
+	}
+	level := slog.LevelDebug
+	switch {
+	case e.Err != nil:
+		if !e.Repeated {
+			level = slog.LevelWarn
+		}
+		attrs = append(attrs, slog.String(logattr.ErrorType, e.ErrType), slog.String(logattr.ExceptionMessage, e.Err.Error()))
+	case e.Writes > 0:
+		level = slog.LevelInfo
+	}
+	sh.log.LogAttrs(ctx, level, "convergence", attrs...)
+}
+
 // armWake sets t to the time at which core wants a Tick, or stops it
 // when nothing is due.
-func (l *loop) armWake(t *time.Timer) {
-	at, ok := core.NextWake(l.core)
+func (sh *shell) armWake(t *time.Timer) {
+	at, ok := core.NextWake(sh.core)
 	if !ok {
 		t.Stop()
 		return

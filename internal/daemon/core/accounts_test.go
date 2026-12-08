@@ -93,23 +93,12 @@ func TestAccountReadIsLateWhenItEndsAtOrAfterItsDeadline(t *testing.T) {
 }
 
 // When the time of PassStarted makes the account read overdue, Step asks
-// for the host file read first and for the convergence last.
-func TestPassStartedPastTheAccountDeadlineReadsTheHostsBeforeItConverges(t *testing.T) {
+// for the host file read, and for no second convergence: the pass that
+// starts covers the overdue read.
+func TestPassStartedPastTheAccountDeadlineReadsTheHostsAndAsksForNoSecondPass(t *testing.T) {
 	s, _ := startAccounts(t, State{}, t0)
 	_, effects := Step(s, PassStarted{At: at(AccountReadTimeout)})
-	read, conv := -1, -1
-	for i, e := range effects {
-		switch e.(type) {
-		case ReadHosts:
-			read = i
-		case Converge:
-			conv = i
-		case ReadAccounts, AccountsOverdue, AccountLookupsFailed, ReadKernelHosts, HostsReadFailed, KernelHostsFailed,
-			OpenBook, AdoptBook, ExpireBook, PruneBook, ReportPathFailed, RepairPlanned, WatchFailing,
-			StartProbe, ProbeFailing, WarmUp:
-		}
-	}
-	if read < 0 || conv != len(effects)-1 {
-		t.Errorf("effects %v: ReadHosts at %d, Converge at %d; want both, and Converge last", effects, read, conv)
+	if countOf[ReadHosts](effects) != 1 || countOf[AccountsOverdue](effects) != 1 || countOf[Converge](effects) != 0 {
+		t.Errorf("effects %v: want one ReadHosts, one AccountsOverdue, and no Converge", effects)
 	}
 }

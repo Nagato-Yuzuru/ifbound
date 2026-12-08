@@ -49,8 +49,8 @@ type HostsReader interface {
 // readHosts runs the host file read of e. The file must have the same
 // version after the read: a writer that is not done can leave a part of
 // the file or no file, and the next read reads again.
-func (l *loop) readHosts(ctx context.Context, e core.ReadHosts) core.HostsRead {
-	r := l.hostsReader
+func (sh *shell) readHosts(ctx context.Context, e core.ReadHosts) core.HostsRead {
+	r := sh.hostsReader
 	res := core.HostsRead{ID: e.ID}
 	v, err := r.Version()
 	switch {
@@ -67,7 +67,7 @@ func (l *loop) readHosts(ctx context.Context, e core.ReadHosts) core.HostsRead {
 			break
 		}
 		if !v.Exists {
-			l.log.DebugContext(ctx, "host file is missing")
+			sh.log.DebugContext(ctx, "host file is missing")
 		}
 		res.New, res.Version, res.Hosts = true, v, content
 	}
@@ -76,9 +76,10 @@ func (l *loop) readHosts(ctx context.Context, e core.ReadHosts) core.HostsRead {
 }
 
 // readKernelHosts reads the learned-looking kernel entries of the
-// configured policies.
-func (l *loop) readKernelHosts(ctx context.Context, e core.ReadKernelHosts) core.KernelRead {
-	found, err := l.rec.Adoptable(ctx, l.policies())
+// configured policies. Without a configuration, it reads no policy.
+func (sh *shell) readKernelHosts(ctx context.Context, e core.ReadKernelHosts) core.KernelRead {
+	a, _ := sh.active()
+	found, err := sh.rec.Adoptable(ctx, a.Config.Policies)
 	return core.KernelRead{At: time.Now(), ID: e.ID, Addrs: found, Err: err}
 }
 
@@ -86,15 +87,15 @@ func (l *loop) readKernelHosts(ctx context.Context, e core.ReadKernelHosts) core
 // under conf. Before the first good read of the host file, they are the
 // kernel host entries. It maps the file again only when the read or the
 // configuration changed, so the warnings of mapHosts do not repeat.
-func (l *loop) hostAddrs(ctx context.Context, conf core.Active) map[policy.Name][]blockable.Addr {
-	file, read := l.core.HostFile()
+func (sh *shell) hostAddrs(ctx context.Context, conf core.Active) map[policy.Name][]blockable.Addr {
+	file, read := sh.core.HostFile()
 	if !read {
-		return l.core.KernelHosts()
+		return sh.core.KernelHosts()
 	}
-	if m := l.mapped; m.file != file.ID || m.gen != conf.Gen {
-		l.mapped = mappedHosts{file: file.ID, gen: conf.Gen, addrs: l.mapHosts(ctx, conf, file.Hosts)}
+	if m := sh.mapped; m.file != file.ID || m.gen != conf.Gen {
+		sh.mapped = mappedHosts{file: file.ID, gen: conf.Gen, addrs: sh.mapHosts(ctx, conf, file.Hosts)}
 	}
-	return l.mapped.addrs
+	return sh.mapped.addrs
 }
 
 // mapHosts gives the addresses of the host file to the policies that
@@ -107,7 +108,7 @@ func (l *loop) hostAddrs(ctx context.Context, conf core.Active) map[policy.Name]
 // It also logs, in one event, the lines with a name that the entries
 // cannot show, when the name is at or below an apex. Such a line can hold
 // a protected address that no table has.
-func (l *loop) mapHosts(ctx context.Context, conf core.Active, hosts hostsfile.Hosts) map[policy.Name][]blockable.Addr {
+func (sh *shell) mapHosts(ctx context.Context, conf core.Active, hosts hostsfile.Hosts) map[policy.Name][]blockable.Addr {
 	g := newHostGraph(hosts.Entries)
 	out := make(map[policy.Name][]blockable.Addr)
 	var bad []string
@@ -132,7 +133,7 @@ func (l *loop) mapHosts(ctx context.Context, conf core.Active, hosts hostsfile.H
 	}
 	if len(bad) > 0 {
 		// A name that dnsname built always splits.
-		l.log.ErrorContext(ctx, "host file names do not split", slog.Any(logattr.HostsNames, bad),
+		sh.log.ErrorContext(ctx, "host file names do not split", slog.Any(logattr.HostsNames, bad),
 			slog.String(logattr.ErrorType, logattr.ErrorTypeInvariant), slog.String(logattr.ExceptionMessage, errors.Join(badErrs...).Error()))
 	}
 	var lines []string
@@ -142,7 +143,7 @@ func (l *loop) mapHosts(ctx context.Context, conf core.Active, hosts hostsfile.H
 		}
 	}
 	if len(lines) > 0 {
-		l.log.WarnContext(ctx, "host file lines have a protected name that ifbound cannot read",
+		sh.log.WarnContext(ctx, "host file lines have a protected name that ifbound cannot read",
 			slog.Any(logattr.HostsLines, lines))
 	}
 	return out

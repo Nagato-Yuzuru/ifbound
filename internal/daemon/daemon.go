@@ -96,7 +96,7 @@ var (
 	// not the installed one.
 	ErrUnenforced = core.ErrUnenforced
 	// ErrStopped means Run has returned.
-	ErrStopped = errors.New("daemon: stopped")
+	ErrStopped = core.ErrStopped
 	// ErrAlreadyRunning is the error of a second Run call.
 	ErrAlreadyRunning = errors.New("daemon: Run already called")
 	// ErrBadConfig is the error of Run when a field of Config is not
@@ -155,7 +155,7 @@ type Config struct {
 }
 
 // request runs on the loop goroutine with the loop context.
-type request func(ctx context.Context, l *loop)
+type request func(ctx context.Context, sh *shell)
 
 // Daemon is the ifboundd core. Create it with New and start it with Run.
 // Its methods are safe for concurrent use. It implements ipc.Handler and
@@ -189,8 +189,7 @@ type Daemon struct {
 	done     chan struct{}
 	started  atomic.Bool
 	// status is the Status that the loop published last. The loop
-	// publishes after each request and at the end of each pass, so
-	// Status never waits for the loop.
+	// publishes after each drain, so Status never waits for the loop.
 	status atomic.Pointer[Status]
 	// store is configstore.Store. A test can replace it before Run.
 	store storeFunc
@@ -358,69 +357,61 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if !d.started.CompareAndSwap(false, true) {
 		return ErrAlreadyRunning
 	}
-	l := newLoop(d.cfg, d.store, d.openBook, d.probe, &d.status, &d.view)
+	sh := newShell(d.cfg, d.store, d.openBook, d.probe, &d.status, &d.view)
 	// The lookups of the warm-up end with ctx. Run waits for them after
 	// done closes: a lookup can wait for its report, and that report then
 	// ends with ErrStopped.
-	defer l.warm.wait()
+	defer sh.warm.wait()
 	// Each probe ends with ctx, and its result has room in the channel.
-	defer l.probing.Wait()
+	defer sh.probing.Wait()
 	defer close(d.done)
 
-	// Before done closes, so that a new daemon can open the book. The
-	// reports stop first: a closed gate turns away each new report, and
-	// the exclusive section waits for each report that runs.
-	defer d.cfg.Platform.Guard.Exclusive(func(reconcile.Backend) { l.closeBook() })
-	defer publishView(&d.view, core.Gate{State: core.Closed{Err: ErrStopped}}, nil)
 	watch := newWatcher(d.cfg.Platform.Guard.Changed)
 	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
 	var watching sync.WaitGroup
 	watching.Go(func() { watch.run(watchCtx) })
-	// The watcher stops first: it uses the Guard, and the loop no
-	// longer takes its results.
-	defer func() {
-		stopWatch()
-		watching.Wait()
-	}()
-	l.loadStored(ctx)
+	sh.drive(ctx, core.Started{At: time.Now()})
 	wake := time.NewTimer(0) // armWake sets it before the first select
 	defer wake.Stop()
 	changes := d.cfg.Platform.Inventory.Changes()
 
 	for {
-		if l.pending != "" {
-			_ = l.converge(ctx, l.pending) //nolint:errcheck // the phase holds the outcome
+		if sh.passDue {
+			sh.pass(ctx)
 		}
-		l.armWake(wake)
-		l.publish(ctx)
+		sh.armWake(wake)
 		select {
 		case <-ctx.Done():
+			// The watcher stops first: it uses the Guard, and the loop
+			// no longer takes its results. The Stopped drain closes the
+			// book before done closes, so that a new daemon can open it.
+			stopWatch()
+			watching.Wait()
+			sh.drive(ctx, core.Stopped{At: time.Now()})
 			return nil
 		case req := <-d.requests:
-			req(ctx, l)
+			req(ctx, sh)
 		case <-d.reports.ready:
 			for _, ev := range d.reports.drain() {
-				l.drive(ctx, ev)
+				sh.drive(ctx, ev)
 			}
-			// Before the convergence that a failure asks for: Status
-			// tells the failure while the repair runs.
-			l.publish(ctx)
-		case f := <-l.factsChan():
-			l.facts = f
-			l.drive(ctx, core.BookChanged{At: time.Now(), Facts: f})
+		case f := <-sh.factsChan():
+			sh.facts = f
+			sh.drive(ctx, core.BookChanged{At: time.Now(), Facts: f})
 		case <-changes:
 			watch.kick()
-			l.drive(ctx, core.InterfacesChanged{At: time.Now()})
+			sh.drive(ctx, core.InterfacesChanged{At: time.Now()})
 		case ev := <-watch.events:
-			l.drive(ctx, ev)
-		case r := <-l.accountResults:
+			sh.drive(ctx, ev)
+		case r := <-sh.accountResults:
 			r.At = time.Now()
-			l.drive(ctx, r)
+			sh.drive(ctx, r)
 		case now := <-wake.C:
-			l.drive(ctx, core.Tick{At: now})
-		case r := <-l.probeResults:
+			sh.drive(ctx, core.Tick{At: now})
+		case r := <-sh.probeResults:
 			r.At = time.Now()
-			l.drive(ctx, r)
+			sh.drive(ctx, r)
 		}
 	}
 }
@@ -454,8 +445,8 @@ func (d *Daemon) Apply(ctx context.Context, data []byte) (Status, error) {
 		st  Status
 		err error
 	}
-	r, cerr := call(ctx, d, func(loopCtx context.Context, l *loop) result {
-		st, err := l.apply(loopCtx, ctx, data)
+	r, cerr := call(ctx, d, func(loopCtx context.Context, sh *shell) result {
+		st, err := sh.apply(loopCtx, ctx, data)
 		return result{st, err}
 	})
 	if cerr != nil {
@@ -494,11 +485,11 @@ func (d *Daemon) Status(context.Context) (Status, error) {
 // takes the request, call waits for the result and ignores ctx, so the
 // caller always learns the outcome of what ran. The wait is bounded: the
 // platform calls that f makes finish in bounded time.
-func call[R any](ctx context.Context, d *Daemon, f func(context.Context, *loop) R) (R, error) {
+func call[R any](ctx context.Context, d *Daemon, f func(context.Context, *shell) R) (R, error) {
 	reply := make(chan R, 1)
-	req := func(loopCtx context.Context, l *loop) {
-		r := f(loopCtx, l)
-		l.publish(loopCtx)
+	req := func(loopCtx context.Context, sh *shell) {
+		r := f(loopCtx, sh)
+		sh.publish()
 		reply <- r
 	}
 	var zero R

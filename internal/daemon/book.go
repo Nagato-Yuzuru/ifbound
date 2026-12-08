@@ -3,14 +3,12 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/Nagato-Yuzuru/ifbound/internal/addrstore"
 	"github.com/Nagato-Yuzuru/ifbound/internal/blockable"
 	"github.com/Nagato-Yuzuru/ifbound/internal/daemon/core"
-	"github.com/Nagato-Yuzuru/ifbound/internal/logattr"
 	"github.com/Nagato-Yuzuru/ifbound/internal/policy"
 	"github.com/Nagato-Yuzuru/ifbound/internal/reconcile"
 )
@@ -49,49 +47,43 @@ func openStore(path, legacy string, retain time.Duration) (addrBook, error) {
 // latestFacts returns the latest facts of the open book. The loop calls
 // the book synchronously, and the book sends its facts before a call
 // returns, so the value is never older than the last call.
-func (l *loop) latestFacts() addrstore.BookFacts {
+func (sh *shell) latestFacts() addrstore.BookFacts {
 	select {
-	case f := <-l.book.Facts():
-		l.facts = f
+	case f := <-sh.book.Facts():
+		sh.facts = f
 	default:
 	}
-	return l.facts
+	return sh.facts
 }
 
 // factsChan returns the channel of the facts of the open book, or nil when
 // the loop holds no book: a receive from nil blocks forever.
-func (l *loop) factsChan() <-chan addrstore.BookFacts {
-	if l.book == nil {
+func (sh *shell) factsChan() <-chan addrstore.BookFacts {
+	if sh.book == nil {
 		return nil
 	}
-	return l.book.Facts()
+	return sh.book.Facts()
 }
 
 // publishView publishes the gate and the book for the reports. The
 // ledger is the book only while the gate is open: a closed gate needs
 // none.
-func (l *loop) publishView() {
+func (sh *shell) publishView() {
 	var ledger reconcile.Ledger
-	if _, open := l.gate.State.(core.Open); open {
-		ledger = l.book
+	if _, open := sh.gate.State.(core.Open); open {
+		ledger = sh.book
 	}
-	publishView(l.view, l.gate, ledger)
+	publishView(sh.view, sh.gate, ledger)
 }
 
-// openBookNow runs e. After a good open, the loop holds the book.
-func (l *loop) openBookNow(ctx context.Context, e core.OpenBook) core.BookOpened {
-	b, err := l.openBook(l.addrStore, l.snapshot, e.Retain)
+// openBookNow runs e. After a good open, the shell holds the book.
+func (sh *shell) openBookNow(e core.OpenBook) core.BookOpened {
+	b, err := sh.openBook(sh.addrStore, sh.snapshot, e.Retain)
 	if err != nil {
 		return core.BookOpened{At: time.Now(), Err: err}
 	}
-	if err := b.Damage(); err != nil {
-		// The leases in the damaged places are lost; the adoption keeps
-		// those that the tables hold.
-		l.log.WarnContext(ctx, "address book damaged",
-			slog.String(logattr.ErrorType, logattr.ErrorTypeSnapshot), slog.String(logattr.ExceptionMessage, err.Error()))
-	}
-	l.book = b
-	return core.BookOpened{At: time.Now(), Facts: l.latestFacts(), Damage: b.Damage(), Torn: b.Torn(), Fresh: b.Fresh()}
+	sh.book = b
+	return core.BookOpened{At: time.Now(), Facts: sh.latestFacts(), Damage: b.Damage(), Torn: b.Torn(), Fresh: b.Fresh()}
 }
 
 // adoptBook runs e. After a good read of the host file, the host
@@ -99,14 +91,14 @@ func (l *loop) openBookNow(ctx context.Context, e core.OpenBook) core.BookOpened
 // book. Before a good read, they are adopted. TTL 0: each entry gets a
 // fresh retain period. After a failure, the book stays open: core owns
 // its state, and the next pass adopts again.
-func (l *loop) adoptBook(ctx context.Context, e core.AdoptBook) core.BookAdopted {
-	found, err := l.rec.Adoptable(ctx, e.Policies)
+func (sh *shell) adoptBook(ctx context.Context, e core.AdoptBook) core.BookAdopted {
+	found, err := sh.rec.Adoptable(ctx, e.Policies)
 	if err != nil {
 		return core.BookAdopted{At: time.Now(), Err: fmt.Errorf("adopting kernel entries: %w", err)}
 	}
-	if a, ok := l.active(); ok {
-		if _, read := l.core.HostFile(); read {
-			hosts := l.hostAddrs(ctx, a)
+	if a, ok := sh.active(); ok {
+		if _, read := sh.core.HostFile(); read {
+			hosts := sh.hostAddrs(ctx, a)
 			for name, addrs := range found {
 				sorted := hosts[name]
 				found[name] = slices.DeleteFunc(addrs, func(a blockable.Addr) bool {
@@ -116,46 +108,36 @@ func (l *loop) adoptBook(ctx context.Context, e core.AdoptBook) core.BookAdopted
 			}
 		}
 	}
-	if _, err := l.book.Apply(ctx, addrstore.Adopt{Found: found, At: time.Now()}); err != nil {
+	if _, err := sh.book.Apply(ctx, addrstore.Adopt{Found: found, At: time.Now()}); err != nil {
 		return core.BookAdopted{At: time.Now(), Err: fmt.Errorf("saving adopted entries: %w", err)}
 	}
-	return core.BookAdopted{At: time.Now(), Facts: l.latestFacts()}
+	return core.BookAdopted{At: time.Now(), Facts: sh.latestFacts()}
 }
 
 // expireBook runs e. A removal is final also when its delete fails, so a
 // failed delete does not make the expiry come again at once; the next
 // start removes the entries from disk.
-func (l *loop) expireBook(ctx context.Context, e core.ExpireBook) core.BookExpired {
-	n, _ := l.book.Apply(ctx, addrstore.Expire{At: e.At}) //nolint:errcheck // see above
-	return core.BookExpired{At: time.Now(), Removed: n, Facts: l.latestFacts()}
+func (sh *shell) expireBook(ctx context.Context, e core.ExpireBook) core.BookExpired {
+	n, _ := sh.book.Apply(ctx, addrstore.Expire{At: e.At}) //nolint:errcheck // see above
+	return core.BookExpired{At: time.Now(), Removed: n, Facts: sh.latestFacts()}
 }
 
 // pruneBook runs e. A failed delete keeps the entries on disk only; the
 // next Prune after a start removes them again.
-func (l *loop) pruneBook(ctx context.Context, e core.PruneBook) core.BookChanged {
-	_, _ = l.book.Apply(ctx, addrstore.Prune{Keep: e.Keep}) //nolint:errcheck // see above
-	return core.BookChanged{At: time.Now(), Facts: l.latestFacts()}
+func (sh *shell) pruneBook(ctx context.Context, e core.PruneBook) core.BookChanged {
+	_, _ = sh.book.Apply(ctx, addrstore.Prune{Keep: e.Keep}) //nolint:errcheck // see above
+	return core.BookChanged{At: time.Now(), Facts: sh.latestFacts()}
 }
 
-// closeBook closes the open book when the daemon stops. Each
-// acknowledged lease is already durable, so the close has nothing to
-// write.
-func (l *loop) closeBook() {
-	if l.book == nil {
-		return
-	}
-	_ = l.book.Close() //nolint:errcheck // nothing is left to write, so a close error loses nothing
-	l.book = nil
-}
-
-// bookError returns the error that keeps the book from loading, or nil.
-func bookError(b core.Book) error {
-	switch b := b.(type) {
-	case core.BookUnloadable:
-		return b.Err
-	case core.BookAdopting:
-		return b.Err
-	case core.BookLoading, core.BookLoaded:
-	}
-	return nil
+// closeBook runs core.CloseBook. The reports stop first: the closed gate
+// of the Stopped step turns away each new report, and the exclusive
+// section waits for each report that runs.
+func (sh *shell) closeBook() {
+	sh.rec.Guard.Exclusive(func(reconcile.Backend) {
+		if sh.book == nil {
+			return
+		}
+		_ = sh.book.Close() //nolint:errcheck // nothing is left to write, so a close error loses nothing
+		sh.book = nil
+	})
 }

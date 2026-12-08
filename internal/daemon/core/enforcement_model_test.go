@@ -31,7 +31,10 @@ import (
 // After each drain, it checks:
 //
 //   - a good configuration read gives a Converge in the drain, in every
-//     book state;
+//     book state, unless a Converge already waits for its pass;
+//   - no Converge comes while a Converge waits for its pass;
+//   - the PassStarted drain gives no PhaseChanged and no Converge, and
+//     the Converged drain gives one PassEnded;
 //   - a convergence that installed a ruleset with the loaded book and no
 //     voiding Problem opens the gate in the drain;
 //   - the shell holds a book exactly when the state is BookAdopting or
@@ -157,10 +160,11 @@ func (m *enfModel) configRead() error {
 	}
 	m.configured = true
 	m.gen++
+	waited := m.pending
 	if err := m.outside(ConfigRead{At: m.now, Config: scoped(users, nil)}); err != nil {
 		return err
 	}
-	if countOf[Converge](m.drain) == 0 {
+	if !waited && countOf[Converge](m.drain) == 0 {
 		return fmt.Errorf("a good configuration read with the book %T gave no Converge: %v", m.book(), m.drain)
 	}
 	return nil
@@ -171,6 +175,9 @@ func (m *enfModel) configRead() error {
 func (m *enfModel) pass() error {
 	if err := m.outside(PassStarted{At: m.now}); err != nil {
 		return err
+	}
+	if n := countOf[PhaseChanged](m.drain) + countOf[Converge](m.drain); n > 0 {
+		return fmt.Errorf("the PassStarted drain gave a PhaseChanged or a Converge: %v", m.drain)
 	}
 	m.pending = false
 	rep := reconcile.Report{Installed: []string{"", "r1", "r2"}[m.rng.IntN(3)]}
@@ -187,6 +194,9 @@ func (m *enfModel) pass() error {
 	m.mismatch = false
 	if err := m.outside(Converged{At: m.now, Report: rep, Err: err}); err != nil {
 		return err
+	}
+	if n := countOf[PassEnded](m.drain); n != 1 {
+		return fmt.Errorf("the Converged drain gave %d PassEnded, want 1: %v", n, m.drain)
 	}
 	if rep.Installed != "" && !voids && m.loaded() {
 		if g, ok := GateOf(m.s).State.(Open); !ok || g.Installed != rep.Installed {
@@ -288,6 +298,9 @@ func (m *enfModel) checkGate() error {
 func (m *enfModel) answer(e Effect) (Event, error) {
 	switch e := e.(type) {
 	case Converge:
+		if m.pending {
+			return nil, fmt.Errorf("Converge %q while a Converge waits for its pass", e.Trigger)
+		}
 		m.pending = true
 	case ReadHosts:
 		res := HostsRead{At: m.now, ID: e.ID, New: m.rng.IntN(2) == 0}
@@ -329,7 +342,8 @@ func (m *enfModel) answer(e Effect) (Event, error) {
 		}
 		m.probes = append(m.probes, e)
 	case AccountsOverdue, AccountLookupsFailed, HostsReadFailed, KernelHostsFailed, ReportPathFailed,
-		RepairPlanned, WatchFailing, ProbeFailing, WarmUp:
+		RepairPlanned, WatchFailing, ProbeFailing, WarmUp,
+		LoadConfig, CloseBook, PhaseChanged, StatesEnded, PassEnded, BookDamaged:
 	}
 	return nil, nil
 }

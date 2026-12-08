@@ -131,11 +131,14 @@ type outcome struct {
 // part to the probes. When the pass installed
 // the ruleset with the loaded book, no loaded rule refers to a removed
 // policy, and its table is gone: Step then prunes the book. Until this
-// point a revert of the configuration must still find its addresses.
-func (s State) applyConverged(ev Converged, out []Effect) (State, []Effect) {
+// point a revert of the configuration must still find its addresses. It
+// returns apart the effects that come after the PhaseChanged of the
+// Step.
+func (s State) applyConverged(ev Converged, out []Effect) (State, []Effect, []Effect) {
 	c, ok := s.Config().(Configured)
 	if !ok {
-		return s, out
+		s.pass.running = false
+		return s, out, nil
 	}
 	_, loaded := c.Book.(BookLoaded)
 	s.enf.last = &outcome{gen: c.Active.Gen, epoch: ev.Epoch, addOnly: !loaded, report: ev.Report, err: ev.Err}
@@ -144,7 +147,7 @@ func (s State) applyConverged(ev Converged, out []Effect) (State, []Effect) {
 	if ev.Report.Installed != "" && loaded {
 		out = append(out, PruneBook{Keep: policyNames(c.Active.Config.Policies)})
 	}
-	return s, out
+	return s.endPass(ev, c.Book, out)
 }
 
 func policyNames(policies []policy.Policy) []policy.Name {
@@ -280,16 +283,21 @@ type Open struct {
 	Installed string
 }
 
-// Closed: no report gets an ack. Err is ErrNotReady in Starting and
-// ErrUnenforced in the other phases.
+// Closed: no report gets an ack. Err is ErrNotReady in Starting,
+// ErrUnenforced in the other phases, and ErrStopped after Stopped.
 type Closed struct{ Err error }
 
 func (Open) isGateState()   {}
 func (Closed) isGateState() {}
 
-// GateOf returns the gate of s. It is open exactly when PhaseOf acks.
+// GateOf returns the gate of s. Before Stopped, it is open exactly when
+// PhaseOf acks. After Stopped, it is closed with ErrStopped, and it has
+// no matcher.
 func GateOf(s State) Gate {
 	var g Gate
+	if s.stopped {
+		return Gate{State: Closed{Err: ErrStopped}}
+	}
 	if c, ok := s.Config().(Configured); ok {
 		g.Matcher = c.Active.Matcher
 	}
