@@ -143,13 +143,15 @@ func (l *logRecords) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *logRecords) WithGroup(string) slog.Handler      { return l }
 
 // warnings returns, for each of names, the number of records at level
-// Warn or higher whose message or attributes contain the name.
+// Warn or higher whose message or attributes contain the name. A state
+// changed record does not count: its reasons name each probe target
+// that has no result yet.
 func (l *logRecords) warnings(names ...string) map[string]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := map[string]int{}
 	for _, r := range l.recs {
-		if r.Level < slog.LevelWarn {
+		if r.Level < slog.LevelWarn || r.Message == "state changed" {
 			continue
 		}
 		text := r.Message
@@ -237,6 +239,29 @@ func (h *warmHarness) wantCounts(want map[string]int) {
 	h.t.Helper()
 	if got := h.net.counts(); !maps.Equal(got, want) {
 		h.t.Errorf("warm-up lookups = %v, want %v", got, want)
+	}
+}
+
+// wantOnceSomeOf checks that the daemon resolved exactly n of names,
+// each one once, and each name of others as often as others tells, and
+// no other name. The order of the lookups follows the order in which
+// the probes pass, so the test cannot name the n names.
+func (h *warmHarness) wantOnceSomeOf(names []string, n int, others map[string]int) {
+	h.t.Helper()
+	got := h.net.counts()
+	some := 0
+	for _, name := range names {
+		switch got[name] {
+		case 0:
+		case 1:
+			some++
+		default:
+			h.t.Errorf("%d lookups of %s, want at most 1", got[name], name)
+		}
+		delete(got, name)
+	}
+	if some != n || !maps.Equal(got, others) {
+		h.t.Errorf("warm-up lookups = %v, want %d of %v once each and %v", h.net.counts(), n, names, others)
 	}
 }
 
@@ -510,15 +535,16 @@ func TestWarmUpStopsWhenEnforcementEndsAndStartsAgain(t *testing.T) {
 		time.Sleep(daemon.InterfaceDebounce)
 		synctest.Wait()
 		h.wantState(daemon.StateUnenforced)
-		h.wantCounts(once(names[:daemon.WarmUpConcurrency]...))
+		h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
+		first := h.net.counts()
 
 		close(hold.release)
 		world.SetProblems(nil, nil)
 		heal()
 		h.wantState(daemon.StateReady)
 		want := once(names...)
-		for _, n := range names[:daemon.WarmUpConcurrency] {
-			want[n] = 2 // the warm-up starts again from its first name
+		for n := range first {
+			want[n] = 2 // the warm-up starts again with each name
 		}
 		h.wantCounts(want)
 	})
@@ -554,7 +580,8 @@ func TestWarmUpRestartsAfterConfigChange(t *testing.T) {
 			h := startWarm(t, world, snapshotPath(t), cfgText, net)
 			defer h.stop()
 			h.wantState(daemon.StateReady)
-			h.wantCounts(once(before[:daemon.WarmUpConcurrency]...))
+			h.wantOnceSomeOf(before, daemon.WarmUpConcurrency, nil)
+			want := h.net.counts()
 
 			if err := h.d.Reconfigure(t.Context(), warmConfig(t, before[0], "m1.example")); err != nil {
 				t.Fatal(err)
@@ -563,8 +590,10 @@ func TestWarmUpRestartsAfterConfigChange(t *testing.T) {
 			close(hold.release)
 			synctest.Wait()
 
-			want := once(before[:daemon.WarmUpConcurrency]...)
-			want[before[0]] = 2
+			// The names of the old configuration that waited for a slot
+			// get no lookup. The new configuration resolves each of its
+			// names once.
+			want[before[0]]++
 			want["m1.example"] = 1
 			h.wantCounts(want)
 		})
@@ -628,6 +657,48 @@ func TestWarmUpWaitsUntilTheResolverEntriesApply(t *testing.T) {
 	})
 }
 
+// A name can wait for a slot while the resolver path changes. Then its
+// proof is old, and its lookup does not start. It gets its lookup after
+// a probe passes on the new path.
+func TestWarmUpStopsTheWaitingNamesWhenTheResolverPathChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		names := seqNames("q", daemon.WarmUpConcurrency+2)
+		world := reconciletest.NewWorld()
+		cfgText := warmText(names...)
+		cfg := parse(t, cfgText)
+		net := newWarmNet(world, cfg.DNS.Listen)
+		hold := newHold(false)
+		net.hook = hold.hook
+		h := startWarm(t, world, snapshotPath(t), cfgText, net)
+		defer h.stop()
+		h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
+		started := h.net.counts()
+
+		// An external tool removes the entries. The daemon writes them
+		// again, but the system applies the write only later: no probe
+		// passes on the new path.
+		for _, e := range world.ResolverEntries() {
+			world.RemoveResolverEntry(e.Domain)
+		}
+		world.SetResolverDelay(true)
+		heal()
+		close(hold.release)
+		synctest.Wait()
+		if got := h.net.counts(); !maps.Equal(got, started) {
+			t.Errorf("warm-up lookups = %v after the path changed, want only the started ones %v", got, started)
+		}
+
+		world.SettleResolver()
+		time.Sleep(daemon.ProbeRetryMax + daemon.ProbeBudget)
+		synctest.Wait()
+		want := once(names...)
+		for n := range started {
+			want[n] = 2
+		}
+		h.wantCounts(want)
+	})
+}
+
 func TestWarmUpConcurrencyBound(t *testing.T) {
 	t.Run("one warm-up", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -662,11 +733,11 @@ func TestWarmUpConcurrencyBound(t *testing.T) {
 			net.hook = hold.hook
 			h := startWarm(t, world, snapshotPath(t), cfgText, net)
 			defer h.stop()
-			h.wantCounts(once(names[:daemon.WarmUpConcurrency]...))
+			h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
 
 			time.Sleep(daemon.WarmUpTimeout - time.Millisecond)
 			synctest.Wait()
-			h.wantCounts(once(names[:daemon.WarmUpConcurrency]...))
+			h.wantOnceSomeOf(names, daemon.WarmUpConcurrency, nil)
 			time.Sleep(time.Millisecond)
 			synctest.Wait()
 			h.wantCounts(once(names...))
@@ -695,9 +766,7 @@ func TestWarmUpConcurrencyBoundAcrossConfigChanges(t *testing.T) {
 			if _, most := net.load(); most > daemon.WarmUpConcurrency {
 				t.Errorf("at most %d lookups at one time, want at most %d", most, daemon.WarmUpConcurrency)
 			}
-			want := once(seqNames("d", 10)...)
-			maps.Copy(want, once(seqNames("a", daemon.WarmUpConcurrency)...))
-			h.wantCounts(want)
+			h.wantOnceSomeOf(seqNames("a", 10), daemon.WarmUpConcurrency, once(seqNames("d", 10)...))
 		})
 	})
 	// Resolve returns when its ctx ends, but the system lookup goes on

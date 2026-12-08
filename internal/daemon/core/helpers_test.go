@@ -43,3 +43,21 @@ func scoped(users, groups []string) policy.Config {
 	}
 	return cfg
 }
+
+// passProbes ends each probe in flight with a pass, until no probe is in
+// flight.
+func passProbes(s State) State {
+	for {
+		var ev *ProbeDone
+		for _, t := range s.probes.targets {
+			if f, ok := t.obs.InFlight(); ok {
+				ev = &ProbeDone{At: s.now, ID: f.ID, Domain: t.domain}
+				break
+			}
+		}
+		if ev == nil {
+			return s
+		}
+		s, _ = Step(s, *ev)
+	}
+}

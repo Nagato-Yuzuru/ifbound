@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,6 +66,15 @@ type loop struct {
 	// time.
 	accountResults chan core.AccountsRead
 
+	// prove runs one probe below a domain: Daemon.probe.
+	prove func(ctx context.Context, domain policy.Domain) error
+	// probeResults receives the result of each probe. It has room for
+	// core.ProbeConcurrency results, and core has at most that number of
+	// probes in flight, so a send never waits.
+	probeResults chan core.ProbeDone
+	// probing counts the probe goroutines. Run waits for it at its end.
+	probing sync.WaitGroup
+
 	// pending is the trigger of the convergence that Run starts after the
 	// current request or event, or "" when there is none. A Converge
 	// effect of core sets it. A second trigger before the pass does not
@@ -76,7 +86,7 @@ type loop struct {
 	failed string
 }
 
-func newLoop(c Config, store storeFunc, openBook openBookFunc, pub *atomic.Pointer[Status], view *atomic.Pointer[reportView]) *loop {
+func newLoop(c Config, store storeFunc, openBook openBookFunc, prove func(context.Context, policy.Domain) error, pub *atomic.Pointer[Status], view *atomic.Pointer[reportView]) *loop {
 	s := core.New(time.Now(), c.Accounts != nil)
 	return &loop{
 		rec:       c.Platform,
@@ -96,6 +106,8 @@ func newLoop(c Config, store storeFunc, openBook openBookFunc, pub *atomic.Point
 		hostsReader:    c.Hosts,
 		accountReader:  c.Accounts,
 		accountResults: make(chan core.AccountsRead, 1),
+		prove:          prove,
+		probeResults:   make(chan core.ProbeDone, core.ProbeConcurrency),
 	}
 }
 

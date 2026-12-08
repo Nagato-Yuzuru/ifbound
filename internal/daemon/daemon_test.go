@@ -246,12 +246,14 @@ func TestFirstConvergenceThatFailsAfterTheInstallAcks(t *testing.T) {
 		defer h.stop()
 		world.SetBeforeWrite(nil)
 
-		if st := h.status(); st.State != daemon.StateReady {
-			t.Errorf("state = %v (reasons %q), want ready after the self-test", st.State, st.Reasons)
+		if st := h.status(); st.State != daemon.StateDegraded {
+			t.Errorf("state = %v (reasons %q), want degraded by the failed convergence", st.State, st.Reasons)
 		}
 		if err := h.observe(obs("www.example.net", "203.0.113.1")); err != nil {
 			t.Errorf("Observe = %v, want an ack", err)
 		}
+		heal()
+		h.wantState(daemon.StateReady)
 	})
 }
 

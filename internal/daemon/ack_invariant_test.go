@@ -558,7 +558,12 @@ func runAckInvariant(t *testing.T, seed uint64, stats map[string]int) {
 		rg.checkResolverEntries(false)
 	}
 	// Settle: without faults the daemon reaches ready, and the resolver
-	// entries are exactly the apexes and the canary.
+	// entries are exactly the apexes and the canary. The system applies
+	// each entry that waits. That is no write, so no probe follows it at
+	// once: a probe that failed tries again after ProbeRetryMax at the
+	// latest.
+	rg.world.SetResolverDelay(false)
+	rg.world.SettleResolver()
 	rg.world.SetBeforeWrite(nil)
 	rg.world.SetProblems(nil, nil)
 	rg.resFail.Store(false)
@@ -567,6 +572,7 @@ func runAckInvariant(t *testing.T, seed uint64, stats map[string]int) {
 	rg.heal()
 	rg.f.disabled = rg.world.FirewallDisabled()
 	rg.heal()
+	rg.later(daemon.ProbeRetryMax + daemon.ProbeBudget)
 	if st := rg.status(); st.State != daemon.StateReady {
 		rg.fatalf("after settle: state %v (%q), want ready", st.State, st.Reasons)
 	}

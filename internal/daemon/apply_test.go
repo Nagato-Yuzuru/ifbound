@@ -83,13 +83,15 @@ func (h *harness) wantPlatform(want platformState, when string) {
 }
 
 // wantApplied checks the Status that Apply returned for a converged
-// configuration. A probe under the new configuration has not run yet, so
-// the self-test can be the one reason.
+// configuration. The probes under the new configuration have possibly
+// not ended yet, so each reason can be the one of a target without a
+// result.
 func wantApplied(t *testing.T, st daemon.Status, text string) {
 	t.Helper()
-	notRun := st.State == daemon.StateDegraded && len(st.Reasons) == 1 && strings.HasPrefix(st.Reasons[0], notConnected)
+	notRun := st.State == daemon.StateDegraded &&
+		!slices.ContainsFunc(st.Reasons, func(r string) bool { return !strings.HasPrefix(r, notConnected) })
 	if st.State != daemon.StateReady && !notRun {
-		t.Errorf("status after Apply = %v %q, want ready or the self-test that has not run", st.State, st.Reasons)
+		t.Errorf("status after Apply = %v %q, want ready or only probes that have not ended", st.State, st.Reasons)
 	}
 	if st.Config != digestOf(text) {
 		t.Errorf("Status.Config after Apply = %v, want the digest of the applied text", st.Config)

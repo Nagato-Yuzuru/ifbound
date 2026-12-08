@@ -16,7 +16,7 @@ import (
 
 // TestStepEnforcementModel gives Step random sequences of the events of
 // the shell: configuration reads, passes with random results of the host
-// file, the book, and the convergence, ruleset mismatches, self-test
+// file, the book, and the convergence, ruleset mismatches, probe
 // results, account results, interface changes, and ticks. A fake shell
 // answers each sync effect in the same drain, as the shell does. After
 // each Step, it checks:
@@ -77,6 +77,8 @@ type enfModel struct {
 	pending bool
 	// flight is the account read in flight, if any.
 	flight *ReadAccounts
+	// probes holds the probes in flight.
+	probes []StartProbe
 	// drain holds the effects of the current drain.
 	drain []Effect
 }
@@ -100,9 +102,15 @@ func (m *enfModel) next() error {
 	case k < 7:
 		steps := []reconcile.ReportStep{reconcile.StepTableAdd, reconcile.StepCommit, reconcile.StepLoadedID, reconcile.StepRuleset}
 		return m.outside(ReportFailed{At: m.now, Step: steps[m.rng.IntN(len(steps))], Err: errModel})
-	case k < 8:
-		g := uint64(m.rng.IntN(int(m.gen) + 2))
-		return m.outside(SelfTestResult{At: m.now, Proved: g * uint64(m.rng.IntN(2)), Missed: g})
+	case k < 8 && len(m.probes) > 0:
+		i := m.rng.IntN(len(m.probes))
+		p := m.probes[i]
+		m.probes = slices.Delete(m.probes, i, i+1)
+		res := ProbeDone{At: m.now, ID: p.ID, Domain: p.Domain}
+		if m.rng.IntN(2) == 0 {
+			res.Err = errModel
+		}
+		return m.outside(res)
 	case k < 9 && m.flight != nil:
 		f := *m.flight
 		m.flight = nil
@@ -315,8 +323,13 @@ func (m *enfModel) answer(e Effect) (Event, error) {
 			return nil, fmt.Errorf("a second account read %v while %v is in flight", e, *m.flight)
 		}
 		m.flight = &e
+	case StartProbe:
+		if len(m.probes) >= ProbeConcurrency {
+			return nil, fmt.Errorf("the probe %v starts while %d probes are in flight", e, len(m.probes))
+		}
+		m.probes = append(m.probes, e)
 	case AccountsOverdue, AccountLookupsFailed, HostsReadFailed, KernelHostsFailed, ReportPathFailed,
-		RepairPlanned, WatchFailing:
+		RepairPlanned, WatchFailing, ProbeFailing:
 	}
 	return nil, nil
 }

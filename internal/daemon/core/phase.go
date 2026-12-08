@@ -127,7 +127,8 @@ type outcome struct {
 	err     error
 }
 
-// applyConverged keeps the outcome of the pass. When the pass installed
+// applyConverged keeps the outcome of the pass, and gives its resolver
+// part to the probes. When the pass installed
 // the ruleset with the loaded book, no loaded rule refers to a removed
 // policy, and its table is gone: Step then prunes the book. Until this
 // point a revert of the configuration must still find its addresses.
@@ -139,6 +140,7 @@ func (s State) applyConverged(ev Converged, out []Effect) (State, []Effect) {
 	_, loaded := c.Book.(BookLoaded)
 	s.enf.last = &outcome{gen: c.Active.Gen, epoch: ev.Epoch, addOnly: !loaded, report: ev.Report, err: ev.Err}
 	s = s.clearReports()
+	s = s.probeConverged(ev.Report.Resolver)
 	if ev.Report.Installed != "" && loaded {
 		out = append(out, PruneBook{Keep: policyNames(c.Active.Config.Policies)})
 	}
@@ -196,6 +198,7 @@ func (s State) configuredPhase(c Configured) Phase {
 	if p, ok := watchProblem(s); ok {
 		problems = append(problems, p)
 	}
+	problems = append(problems, probeProblems(s)...)
 	b, loaded := c.Book.(BookLoaded)
 	if p, ok := bookProblem(b); loaded && ok {
 		problems = append(problems, p)
@@ -214,13 +217,7 @@ func (s State) configuredPhase(c Configured) Phase {
 			// would remove.
 			return Phase{Lifecycle: Starting, Reasons: reasonsOf(slices.Insert(problems, 0, reconcile.Problem{Text: reasonNotUsed}), o.err)}
 		}
-		p := loadedPhase(problems, o.report.Installed, o.err)
-		if st, ok := s.selfTestProblem(); ok && p.Acks() {
-			// The warm-up, and so the self-test, runs only while the phase
-			// acks. In another phase the reason would only repeat that.
-			p = loadedPhase(append(problems, st), o.report.Installed, o.err)
-		}
-		return p
+		return loadedPhase(problems, o.report.Installed, o.err)
 	case BookUnloadable:
 		return Phase{Lifecycle: Starting, Reasons: reasonsOf(slices.Insert(problems, 0, reconcile.Problem{Text: b.Err.Error()}), o.err)}
 	case BookAdopting:

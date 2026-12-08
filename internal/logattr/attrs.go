@@ -59,6 +59,9 @@ const (
 	// The names of the policies that the event is about.
 	PolicyNames = "ifbound.policy.names"
 
+	// The domain below which a probe sent its names.
+	ProbeDomain = "ifbound.probe.domain"
+
 	// The time of the whole DNS report, in microseconds. It includes the wait for a convergence that holds the enforcement, and ifbound.report.wait_us.
 	ReportObserveUS = "ifbound.report.observe_us"
 
@@ -121,9 +124,6 @@ const (
 
 	// An account read ended, or its time budget ended.
 	TriggerAccounts = "accounts"
-
-	// The warm-up self-test result asked for a convergence.
-	TriggerSelfTest = "self_test"
 
 	// Address entries expired.
 	TriggerExpiry = "expiry"
