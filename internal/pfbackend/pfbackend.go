@@ -346,8 +346,8 @@ func subKinds() []pf.RulesetKind {
 // The check sees only the changes that Load repairs. Else LoadedID gives
 // "" after each Load, and the Reconciler loads again and again.
 //
-// A missing anchor holds no ruleset. A ruleset that changes during the
-// read is an error: the caller tries again later.
+// A missing anchor holds no ruleset. A ruleset that changes during each
+// read of pf.Handle.Rules is an error: the caller tries again later.
 func (b *Backend) readAnchor() (string, []token, error) {
 	rules, err := b.dev.Rules(pf.Ruleset{Anchor: Anchor})
 	if errors.Is(err, pf.ErrNotFound) {
