@@ -74,6 +74,8 @@ type loop struct {
 	probeResults chan core.ProbeDone
 	// probing counts the probe goroutines. Run waits for it at its end.
 	probing sync.WaitGroup
+	// warm runs the lookups of the core.WarmUp effects.
+	warm *warmUp
 
 	// pending is the trigger of the convergence that Run starts after the
 	// current request or event, or "" when there is none. A Converge
@@ -108,6 +110,7 @@ func newLoop(c Config, store storeFunc, openBook openBookFunc, prove func(contex
 		accountResults: make(chan core.AccountsRead, 1),
 		prove:          prove,
 		probeResults:   make(chan core.ProbeDone, core.ProbeConcurrency),
+		warm:           newWarmUp(c.Lookup, c.Logger),
 	}
 }
 

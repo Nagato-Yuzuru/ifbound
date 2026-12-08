@@ -368,23 +368,52 @@ func TestFailedProbeNamesItsTarget(t *testing.T) {
 	}
 }
 
+// warmUps returns the names of the WarmUp effects of effects, one list
+// for each effect.
+func warmUps(effects []Effect) [][]string {
+	var out [][]string
+	for _, e := range effects {
+		w, ok := e.(WarmUp)
+		if !ok {
+			continue
+		}
+		names := make([]string, len(w.Names))
+		for i, n := range w.Names {
+			names[i] = n.String()
+		}
+		out = append(out, names)
+	}
+	return out
+}
+
+func wantWarmUps(t *testing.T, when string, effects []Effect, want ...[]string) {
+	t.Helper()
+	if got := warmUps(effects); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("%s: warm-ups %v, want %v", when, got, want)
+	}
+}
+
+var resolverD1 = reconcile.Report{Installed: "r1", Resolver: reconcile.ResolverReport{Digest: "d1"}}
+
 // A resolver write after a pass starts a new probe at once. Until its
 // result comes, the pass of the older epoch still counts for the phase,
-// which stays Ready. It is no proof for a lookup.
+// which stays Ready. Each pass in a new epoch starts the warm-up of the
+// names of its target once. The pass of a backstop probe starts none.
 func TestResolverWriteStartsANewProbeAndKeepsTheOldResult(t *testing.T) {
 	s, probes := probing(t, "example.com")
-	s, _ = Step(s, ProbeDone{At: t0, ID: probes[0].ID, Domain: probes[0].Domain})
+	s, effects := Step(s, ProbeDone{At: t0, ID: probes[0].ID, Domain: probes[0].Domain})
 	if p := PhaseOf(s); p.Lifecycle != Ready {
 		t.Fatalf("phase %v %q after the pass, want ready", p.Lifecycle, p.Reasons)
 	}
-	before, _ := Proven(s, domain("www.example.com"))
+	wantWarmUps(t, "the first pass", effects, []string{"example.com"})
 
 	// The same digest and no write: no probe.
-	same := Converged{At: at(time.Second), Report: reconcile.Report{Installed: "r1", Resolver: reconcile.ResolverReport{Digest: "d1"}}}
-	s, effects := shell{}.drain(s, same)
+	same := Converged{At: at(time.Second), Report: resolverD1}
+	s, effects = shell{}.drain(s, same)
 	if got := started(effects); len(got) != 0 {
 		t.Fatalf("a convergence with the same digest and no write started %v", got)
 	}
+	wantWarmUps(t, "a convergence with the same digest", effects)
 
 	wrote := same
 	wrote.Report.Resolver.Wrote = true
@@ -396,13 +425,47 @@ func TestResolverWriteStartsANewProbeAndKeepsTheOldResult(t *testing.T) {
 	if p := PhaseOf(s); p.Lifecycle != Ready {
 		t.Errorf("phase %v %q during the probe of the new epoch, want ready", p.Lifecycle, p.Reasons)
 	}
-	if e, ok := Proven(s, domain("www.example.com")); ok {
-		t.Errorf("Proven = %d, true during the probe of the new epoch, want no proof before its result", e)
+	wantWarmUps(t, "the write, before the result of the new probe", effects)
+	s, effects = Step(s, ProbeDone{At: at(time.Second), ID: again[0].ID, Domain: again[0].Domain})
+	wantWarmUps(t, "the pass of the new epoch", effects, []string{"example.com"})
+
+	s, effects = Step(s, Tick{At: at(time.Second + ProbeBackstop)})
+	backstop := started(effects)
+	if len(backstop) != 1 {
+		t.Fatalf("the backstop started %v, want one probe", backstop)
 	}
-	s, _ = Step(s, ProbeDone{At: at(time.Second), ID: again[0].ID, Domain: again[0].Domain})
-	if e, ok := Proven(s, domain("www.example.com")); !ok || e <= before {
-		t.Errorf("Proven = %d, %v after the pass of the new epoch, want an epoch after %d", e, ok, before)
+	_, effects = Step(s, ProbeDone{At: at(time.Second + ProbeBackstop), ID: backstop[0].ID, Domain: backstop[0].Domain})
+	wantWarmUps(t, "the pass of the backstop probe", effects)
+}
+
+// A pass while the phase does not ack starts no warm-up: the reports of
+// the lookups would get no ack. The warm-up starts when the phase acks.
+// When the phase stops acking and acks again, the warm-up starts again.
+func TestWarmUpWaitsForThePhaseToAck(t *testing.T) {
+	s, _ := shell{}.drain(New(t0, false), ConfigRead{At: t0, Config: namesConfig("example.com")})
+	s, _ = shell{}.drain(s, PassStarted{At: t0})
+	notInstalled := resolverD1
+	notInstalled.Installed = ""
+	s, effects := shell{}.drain(s, Converged{At: t0, Report: notInstalled})
+	probes := started(effects)
+	if len(probes) != 1 {
+		t.Fatalf("probes %v, want one", probes)
 	}
+	s, effects = Step(s, ProbeDone{At: t0, ID: probes[0].ID, Domain: probes[0].Domain})
+	if PhaseOf(s).Acks() {
+		t.Fatal("the phase acks without an installed ruleset")
+	}
+	wantWarmUps(t, "a pass while the phase does not ack", effects)
+
+	s, effects = shell{}.drain(s, Converged{At: t0, Report: resolverD1})
+	wantWarmUps(t, "the convergence that makes the phase ack", effects, []string{"example.com"})
+	s, effects = shell{}.drain(s, Converged{At: t0, Report: resolverD1})
+	wantWarmUps(t, "one more convergence", effects)
+
+	s, effects = shell{}.drain(s, Converged{At: t0, Report: notInstalled})
+	wantWarmUps(t, "the convergence that ends the acks", effects)
+	_, effects = shell{}.drain(s, Converged{At: t0, Report: resolverD1})
+	wantWarmUps(t, "the convergence that makes the phase ack again", effects, []string{"example.com"})
 }
 
 // After each failure, the next probe waits: 1 s, then twice the last
@@ -432,28 +495,27 @@ func TestProbeRetryWaitDoubles(t *testing.T) {
 }
 
 // A domain that the convergence reports as shadowed is a target of its
-// own, and a name below it is proven only by its probe.
+// own. Only its probe starts the warm-up of a name below it.
 func TestShadowedDomainIsATarget(t *testing.T) {
-	s, probes := probing(t, "example.com")
-	s, _ = Step(s, ProbeDone{At: t0, ID: probes[0].ID, Domain: probes[0].Domain})
-	rep := reconcile.Report{Installed: "r1", Resolver: reconcile.ResolverReport{Digest: "d2", Shadowed: domains("corp.example.com")}}
-	s, effects := shell{}.drain(s, Converged{At: t0, Report: rep})
-	got := started(effects)
-	if !slices.ContainsFunc(got, func(p StartProbe) bool { return p.Domain == domain("corp.example.com") }) {
-		t.Fatalf("probes %v, want one for the shadowed domain", got)
+	s, probes := probing(t, "*.example.com", "vpn.corp.example.com")
+	if len(probes) != 1 {
+		t.Fatalf("probes %v, want one for the apex example.com", probes)
 	}
-	if _, ok := Proven(s, domain("vpn.corp.example.com")); ok {
-		t.Error("a name below the shadowed domain is proven before the probe of that domain ended")
+	s, effects := Step(s, ProbeDone{At: t0, ID: probes[0].ID, Domain: probes[0].Domain})
+	wantWarmUps(t, "the pass of the apex", effects, []string{"example.com", "vpn.corp.example.com"})
+
+	rep := reconcile.Report{Installed: "r1", Resolver: reconcile.ResolverReport{Digest: "d2", Shadowed: domains("corp.example.com")}}
+	s, effects = shell{}.drain(s, Converged{At: t0, Report: rep})
+	got := started(effects)
+	if len(got) != 2 {
+		t.Fatalf("probes %v, want one for the apex and one for the shadowed domain", got)
 	}
 	for _, p := range got {
-		if p.Domain == domain("example.com") {
-			s, _ = Step(s, ProbeDone{At: t0, ID: p.ID, Domain: p.Domain})
+		s, effects = Step(s, ProbeDone{At: t0, ID: p.ID, Domain: p.Domain})
+		want := []string{"example.com"}
+		if p.Domain == domain("corp.example.com") {
+			want = []string{"vpn.corp.example.com"}
 		}
-	}
-	if _, ok := Proven(s, domain("www.example.com")); !ok {
-		t.Error("a name outside the shadowed domain is not proven, and the probe of its apex passed")
-	}
-	if _, ok := Proven(s, domain("vpn.corp.example.com")); ok {
-		t.Error("the pass of the apex proves a name below the shadowed domain")
+		wantWarmUps(t, "the pass of "+p.Domain.String(), effects, want)
 	}
 }

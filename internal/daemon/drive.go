@@ -29,6 +29,8 @@ func (l *loop) drive(ctx context.Context, ev core.Event) {
 	var effects []core.Effect
 	l.core, effects = core.Step(l.core, ev)
 	l.gate = core.GateOf(l.core)
+	_, open := l.gate.State.(core.Open)
+	l.warm.keep(open, core.ProbeEpoch(l.core))
 	l.publishView()
 	for _, e := range effects {
 		switch e := e.(type) {
@@ -49,6 +51,8 @@ func (l *loop) drive(ctx context.Context, ev core.Event) {
 		case core.ReadAccounts:
 			l.runAsync(ctx, e)
 		case core.StartProbe:
+			l.runAsync(ctx, e)
+		case core.WarmUp:
 			l.runAsync(ctx, e)
 		case core.ProbeFailing:
 			l.emit(ctx, e)
@@ -103,6 +107,8 @@ func (l *loop) runAsync(ctx context.Context, e core.AsyncEffect) {
 		l.readAccounts(ctx, e)
 	case core.StartProbe:
 		l.startProbe(ctx, e)
+	case core.WarmUp:
+		l.warm.start(ctx, core.ProbeEpoch(l.core), e)
 	default:
 		panic(fmt.Sprintf("daemon: unknown async effect %T", e))
 	}

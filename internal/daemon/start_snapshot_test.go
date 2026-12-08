@@ -353,7 +353,7 @@ func TestWarmUpWaitsForTheProbeAndRetriesLater(t *testing.T) {
 		}
 
 		lookup.routing.Store(true)
-		time.Sleep(daemon.SelfHealInterval + daemon.WarmUpTimeout + time.Second)
+		time.Sleep(daemon.SelfHealInterval + daemon.ProbeBudget + time.Second)
 		synctest.Wait()
 		if _, names := lookup.state(); !slices.Equal(names, []string{"ads.example", "example.com", "example.net"}) {
 			t.Errorf("after the probes pass, the warm-up resolved %v, want ads.example example.com example.net", names)
