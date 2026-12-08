@@ -17,7 +17,9 @@ var (
 	// ErrNotFound: the table, the anchor, or the reference token does not
 	// exist.
 	ErrNotFound = errors.New("not found")
-	// ErrChanged: the ruleset changed while Handle.Rules read it.
+	// ErrChanged: another process changed the ruleset at the same time.
+	// A change of the rules did nothing: decide again. Handle.Rules
+	// gives it only when the ruleset changed during each of its reads.
 	ErrChanged = errors.New("ruleset changed during the read")
 	// ErrLayout: the kernel does not know the ioctl. The struct layout of
 	// this package does not agree with the running kernel.

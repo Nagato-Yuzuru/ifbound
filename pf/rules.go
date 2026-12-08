@@ -140,15 +140,39 @@ type Rule struct {
 	AnchorCall string
 }
 
-// Rules returns the active rules of rs, in order. The error wraps
-// ErrChanged when the ruleset changed during the read: read again. It
-// wraps ErrNotFound when the anchor does not exist.
+// Rules returns the active rules of rs, in order. When the ruleset
+// changes during the read, Rules reads again, readTries times at most.
+// The error wraps ErrChanged when the ruleset changed during each read:
+// then pf changes all the time. It wraps ErrNotFound when the anchor does
+// not exist.
 func (h *Handle) Rules(rs Ruleset) ([]Rule, error) {
-	_, rules, err := h.rulesWithTicket(rs)
+	rules, err := readAgain(func() ([]Rule, error) {
+		_, rules, err := h.rulesWithTicket(rs)
+		return rules, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("pf: reading %s: %w", rs, err)
 	}
 	return rules, nil
+}
+
+// readTries is the number of reads of Rules for one call.
+const readTries = 3
+
+// readAgain calls read until it gives no ErrChanged, readTries times at
+// most. It does not wait between two calls: the kernel gives the error
+// after the change is complete, so the next read sees the new ruleset.
+func readAgain[T any](read func() (T, error)) (T, error) {
+	var (
+		v   T
+		err error
+	)
+	for range readTries {
+		if v, err = read(); !errors.Is(err, ErrChanged) {
+			break
+		}
+	}
+	return v, err
 }
 
 // rulesWithTicket reads the ticket and the count of the ruleset, then each
