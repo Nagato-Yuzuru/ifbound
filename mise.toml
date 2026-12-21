@@ -1,7 +1,7 @@
 [tools]
 go = "1.27.5"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.8.0"
-"github:open-telemetry/weaver" = "0.28.0"
+"github:open-telemetry/weaver" = "0.29.0"
 golangci-lint = "2.15.0"
 jactionlint = "v2.7.0"
 prek = "0.5.12"
@@ -107,8 +107,8 @@ tart exec "$vm" sudo env \
 description = "Download the semconv archive that the telemetry registry depends on"
 run = '''
 set -eu
-sum=3afc6489d348fba740e0d3646c5cb91e47a057b4e4cef60701c8636d4330fde9
-ver=$(sed -n 's|^ *- schema_url: https://opentelemetry.io/schemas/\(.*\)$|\1|p' telemetry/manifest.yaml)
+sum=99c28b9b192ba62c64204b0475592e44294785919d32ea5f7c2ed92ce1abf665
+ver=$(sed -nE 's|^ *- schema_url: https://opentelemetry\.io/schemas/([^/]*/)?([0-9]+\.[0-9]+\.[0-9]+)(-dev)?$|\2|p' telemetry/manifest.yaml)
 f=.cache/weaver/semconv-v$ver.tar.gz
 if [ -z "$ver" ] || ! grep -qxF "    registry_path: $f[model]" telemetry/manifest.yaml; then
   echo "telemetry/manifest.yaml: registry_path must be $f[model]" >&2

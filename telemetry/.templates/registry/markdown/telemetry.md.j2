@@ -10,8 +10,9 @@
 {% for g in ctx.registry.entities %}{% set all.items = all.items + (g.identity | default([])) + (g.description | default([])) %}{% endfor %}
 {% set semconv = all.items | rejectattr("key", "in", own) | sort(attribute="key") | unique(attribute="key") | list %}
 {% set ns = namespace(version="") %}
-{% for dep in ctx.dependency_graph[ctx.schema_url] if dep.startswith(semconv_base) %}
-{% set ns.version = dep[semconv_base | length:] %}
+{% for dep in ctx.dependency_graph[ctx.schema_url] if dep.schema_url.startswith(semconv_base) %}
+{% set tail = dep.schema_url[semconv_base | length:].split("/") | last %}
+{% set ns.version = tail[:-4] if tail.endswith("-dev") else tail %}
 {% endfor %}
 {% macro cell(text) %}{{ text | trim | replace("\n", " ") | replace("|", "\\|") }}{% endmacro %}
 {% macro type_name(attr) %}{% if attr.type.members is defined %}enum{% else %}{{ attr.type }}{% endif %}{% endmacro %}

@@ -3,26 +3,26 @@
 lockfile_version = 3
 
 [[tools."github:open-telemetry/weaver"]]
-version = "0.28.0"
+version = "0.29.0"
 backend = "github:open-telemetry/weaver"
-specifiers = ["0.28.0"]
+specifiers = ["0.29.0"]
 
 [tools."github:open-telemetry/weaver"."platforms.linux-x64"]
-checksum = "sha256:9878e2d56ad82ae441b0b527377a4f6001ae19f4af362fb0a4d951884f59ab61"
-url = "https://github.com/open-telemetry/weaver/releases/download/v0.28.0/weaver-x86_64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/open-telemetry/weaver/releases/assets/641116864"
+checksum = "sha256:4d15f5cd47ff667b4a7b373c4c0ecfaeb1e8f4718a41e239ccae6a9833831da2"
+url = "https://github.com/open-telemetry/weaver/releases/download/v0.29.0/weaver-x86_64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/open-telemetry/weaver/releases/assets/828025780"
 provenance = "github-attestations"
 
 [tools."github:open-telemetry/weaver"."platforms.macos-arm64"]
-checksum = "sha256:b334b37372325f77374b461fd6a11d38bc050122832eb83a9732fcd6831a5ab1"
-url = "https://github.com/open-telemetry/weaver/releases/download/v0.28.0/weaver-aarch64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/open-telemetry/weaver/releases/assets/641116718"
+checksum = "sha256:ced60fe9bf254db9105687f43abe6cb6722c9c1dfe0e777f632a69a84a0fda20"
+url = "https://github.com/open-telemetry/weaver/releases/download/v0.29.0/weaver-aarch64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/open-telemetry/weaver/releases/assets/828025596"
 provenance = "github-attestations"
 
 [tools."github:open-telemetry/weaver"."platforms.macos-x64"]
-checksum = "sha256:40dd65d72b43bc97041b849203e450b322cd786629af8f926cfd2d05798d9ca4"
-url = "https://github.com/open-telemetry/weaver/releases/download/v0.28.0/weaver-x86_64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/open-telemetry/weaver/releases/assets/641116802"
+checksum = "sha256:5b9d3ffdf8879b8a19d8d2310d8b3bac2d042ab792042e833721c616c72d32f4"
+url = "https://github.com/open-telemetry/weaver/releases/download/v0.29.0/weaver-x86_64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/open-telemetry/weaver/releases/assets/828025721"
 provenance = "github-attestations"
 
 [[tools.go]]
