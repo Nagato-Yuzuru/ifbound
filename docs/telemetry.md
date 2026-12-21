@@ -93,7 +93,7 @@ OpenTelemetry semantic conventions do not define these attributes.
 ## Semantic convention attributes
 
 These attributes come from
-[OpenTelemetry semantic conventions 1.44.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.44.0).
+[OpenTelemetry semantic conventions 1.46.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.46.0).
 
 | Key | Type | Stability | Description | Examples |
 | --- | --- | --- | --- | --- |
