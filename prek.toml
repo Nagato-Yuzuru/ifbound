@@ -32,7 +32,7 @@ hooks = [
     "go",
   ] },
   { id = "go-mod-tidy", name = "go mod tidy", language = "system", entry = "mise exec -- go mod tidy", pass_filenames = false, files = '(^|/)go\.(mod|sum)$|\.go$' },
-  { id = "jactionlint", name = "jactionlint", language = "system", entry = "mise exec -- jactionlint", files = '^\.github/workflows/.*\.ya?ml$' },
+  { id = "arbitre", name = "arbitre", language = "system", entry = "mise exec -- arbitre", files = '^\.github/workflows/.*\.ya?ml$' },
   # The registry in telemetry/ is the source of the log attribute names.
   # Weaver reads the semconv dependency from a local archive. The
   # telemetry:semconv task downloads it once.
